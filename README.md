@@ -14,19 +14,17 @@
 
 > **Команды выполняются сразу, без вопросов.** Ошибка модели или вредный текст на странице могут привести к удалению файлов или утечке данных. Запускай Purplex в виртуальной машине или контейнере. Проверяй только системы, на которые у тебя есть разрешение
 
-Это первая версия. Она проверена на имитации API, работа с живыми ключами ещё не проверена.
+Это первая версия. Она проверена на имитации API и вживую с Deploy. OpenRouter вживую ещё не проверен.
 
 ## Установка в Kali Linux
 
-Нужен Node.js 22.13 или новее.
-
 ```bash
-sudo apt install -y nodejs npm git
-node --version
-git clone https://github.com/hacksher/purplex && cd purplex
-npm install            # заодно собирает проект
-sudo npm link          # команда purplex станет доступна везде
+curl -fsSL https://raw.githubusercontent.com/hacksher/purplex/claude/first-version/install.sh | bash
 ```
+
+Установщик кладёт Purplex в `~/.local/share/purplex` и добавляет команду `purplex` в `/usr/local/bin`, для этого он спросит пароль sudo. Если системный Node старше 22.13, он скачает свой и системный не тронет. Та же команда обновляет Purplex.
+
+Вручную, если Node.js 22.13 или новее уже стоит: `git clone`, `npm install`, `sudo npm link`.
 
 Задай ключ того провайдера, которым пользуешься:
 

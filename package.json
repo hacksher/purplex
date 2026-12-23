@@ -8,7 +8,7 @@
   "files": ["dist", "profiles", "README.md"],
   "engines": { "node": ">=22.13" },
   "scripts": {
-    "build": "tsc -p tsconfig.build.json",
+    "build": "tsc -p tsconfig.build.json && node -e \"fs.chmodSync('dist/cli.js',0o755)\"",
     "typecheck": "tsc --noEmit",
     "test": "node --disable-warning=ExperimentalWarning --test \"test/*.test.ts\"",
     "prepare": "npm run build"

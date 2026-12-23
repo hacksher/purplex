@@ -73,7 +73,7 @@ export const DEFAULTS: Config = {
       reasoning: "reasoning_details",
     },
     deploy: {
-      baseUrl: "https://api-cdn.deploy.com/api/v1",
+      baseUrl: "https://api.deploy.com/api/v1",
       apiKeyEnv: "DEPLOY_API_KEY",
       reasoning: "reasoning_content",
     },
