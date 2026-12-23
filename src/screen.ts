@@ -107,12 +107,12 @@ const GRAB_MAX = 3000;
 
 /**
  * Функция для терминала облачной виртуалки, где экран это картинка и текст не выделить. Выполняет команду
- * и показывает её вывод клетками, клетка это бит. Порядок кадров: пусто, сплошной прямоугольник, страницы.
+ * и показывает её вывод клетками, клетка это бит. Порядок кадров: пусто, сплошной прямоугольник, выполнение команды, страницы.
  * Между кадрами ждёт Enter. Работает в bash, zsh и sh, нужны gzip и coreutils.
  */
 export const GRAB_SETUP = [
   `_w(){ i=0; printf '\\033[2J\\033[H'; for c in $(printf %s "$1"|fold -w1); do [ $((i%16)) = 0 ] && printf %\${o}s ''; for b in 8 4 2 1; do [ $((0x$c&b)) = 0 ] && printf ' ' || printf '\\033[7m \\033[0m'; done; i=$((i+1)); [ $((i%16)) = 0 ] && echo; done; }`,
-  `_p(){ o=$2; printf '\\033[?25l\\033[2J\\033[H'; read q; H=$( { eval "$1"; } 2>&1 </dev/null|head -c ${GRAB_MAX}|gzip -9|od -An -v -tx1|tr -d ' \\n'); D=$(printf %04x%s $((\${#H}/2)) $H); n=0; _w $(printf %0256d 0|tr 0 f); read q; while [ -n "$D" ]; do X=$(printf %02x%s%0246d $n "$D" 0|cut -c1-248); _w $X$(printf %s $X|md5sum|cut -c1-8); read q; n=$((n+1)); D=$(printf %s "$D"|cut -c247-); done; printf '\\033[?25h\\033[2J\\033[H'; }`,
+  `_p(){ o=$2; printf '\\033[?25l\\033[2J\\033[H'; read q; _w $(printf %0256d 0|tr 0 f); read q; H=$( { eval "$1"; } 2>&1 </dev/null|head -c ${GRAB_MAX}|gzip -9|od -An -v -tx1|tr -d ' \\n'); D=$(printf %04x%s $((\${#H}/2)) $H); n=0; while [ -n "$D" ]; do X=$(printf %02x%s%0246d $n "$D" 0|cut -c1-248); _w $X$(printf %s $X|md5sum|cut -c1-8); read q; n=$((n+1)); D=$(printf %s "$D"|cut -c247-); done; printf '\\033[?25h\\033[2J\\033[H'; }`,
 ].join("; ");
 
 /** shift: отступ слева. У края рисунок закрывает ручка панели noVNC. */
@@ -519,10 +519,10 @@ export class Screen {
         let last = await this.calm(start, setup && why ? 5 : 3, 8000, signal);
         const blank = await this.gray();
         await this.x("key", "Return");
-        // Команда может работать долго, поэтому прямоугольник ждём.
+        // Прямоугольник появляется до запуска команды: если его нет, активен не терминал.
         let grid: Grid | null = null;
-        for (const end = Date.now() + 60_000; !grid; ) {
-          if (Date.now() > end) throw new Error("терминал не ответил за минуту");
+        for (const end = Date.now() + 12_000; !grid; ) {
+          if (Date.now() > end) throw new Error("терминал не отвечает");
           const now = await this.print();
           if (now === last) await sleep(200, signal);
           else (last = await this.calm(last, 3, 4000, signal)), (grid = grabGrid(blank, await this.gray()));
@@ -531,8 +531,9 @@ export class Screen {
         let pages = Buffer.alloc(0);
         for (let total = 1, n = 0; n < total; n++) {
           let page: Buffer | null = null;
-          for (const end = Date.now() + 10_000; !page; ) {
-            if (Date.now() > end) throw new Error("кадр не удалось прочитать");
+          // Первой страницы ждём, пока работает команда.
+          for (const end = Date.now() + (n ? 10_000 : 65_000); !page; ) {
+            if (Date.now() > end) throw new Error(n ? "кадр не удалось прочитать" : "вывода нет больше минуты");
             await sleep(80, signal);
             page = grabPage(grid, (await this.gray()).data, n);
           }
@@ -551,9 +552,10 @@ export class Screen {
         // Выходим из функции, если она ещё ждёт.
         await this.x("key", "ctrl+c");
         // Ответа не было совсем: возможно, активно другое окно, поэтому туда больше ничего не печатаем.
-        if (/минуту/.test(why)) break;
+        if (/не отвечает/.test(why)) break;
         await this.write("printf '\\033[?25h\\033[0m'; clear\n", signal);
         await sleep(500, signal);
+        if (/минуты/.test(why)) break;
       }
     }
     throw new Error(`grab не сработал: ${why}. Проверь, что активен терминал виртуалки с приглашением и в нём видно не меньше 17 строк по 80 знаков, и повтори. Долгую команду запускай через type с выводом в файл, программу с окном открывай из меню`);
