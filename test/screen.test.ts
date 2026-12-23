@@ -133,6 +133,7 @@ test("экран: щелчок, ввод, снимок и остановка к�
   assert.match(await grab("seq 9999"), /обрезан на 3000/);
   assert.equal(await grab("true"), "(пустой вывод)");
   await assert.rejects(grab("mousepad x >/dev/null 2>&1 & sleep 1"), /в фоне/);
+  await assert.rejects(grab("setsid -f mousepad x"), /в фоне/);
   assert.equal(await grab("echo 'a&b' 2>&1 && echo c"), "a&b\nc");
 
   // В новом окне терминала функции ещё нет.

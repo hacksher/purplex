@@ -473,6 +473,19 @@ export class Screen {
   /** Открывает адрес в браузере и ждёт его окно. */
   private async open(url: string, env: NodeJS.ProcessEnv, signal: AbortSignal) {
     if (!/^(https?|file):\/\/\S+$/.test(url)) throw new Error("Для open нужен text с адресом, который начинается с http://, https:// или file://. Исходный код открытой страницы: action key, keys ctrl+u");
+    // Браузер уже открыт: новая вкладка в его окне. Повторный запуск не всегда находит работающий Firefox и показывает ошибку.
+    for (const id of (await this.x("search", "--class", "firefox|chrom").catch(() => "")).split("\n").filter(Boolean).reverse()) {
+      if (id === this.own || !/(Firefox|Chromium|Chrome)$/.test((await this.x("getwindowname", id).catch(() => "")).trim())) continue;
+      if (!(await this.x("windowactivate", "--sync", id).then(() => true, () => false))) continue;
+      await sleep(200, signal);
+      if ((await this.x("getactivewindow").catch(() => "")) !== id) continue;
+      await this.x("key", "ctrl+t");
+      await sleep(500, signal);
+      await this.write(url, signal);
+      // Delete убирает то, что адресная строка дописала сама.
+      await this.x("key", "Delete", "Return");
+      return;
+    }
     const browser = BROWSERS.find(has);
     if (!browser) throw new Error("Браузер не найден. Поставь: sudo apt install -y firefox-esr");
     const active = () => this.x("getactivewindow").catch(() => "");
@@ -505,7 +518,8 @@ export class Screen {
   private async grab(command: string, signal: AbortSignal): Promise<string> {
     if (/\n/.test(command.trim())) throw new Error("Для grab нужна команда в одну строку");
     // Новое окно перехватит ввод и закроет клетки.
-    if (/[^&>|]&(?![&>\d])/.test(command.replace(/'[^']*'|"[^"]*"|\\./g, ""))) throw new Error("grab не запускает программы в фоне: новое окно перехватит ввод. Программу с окном открой из меню виртуалки или через type с \\n в конце, потом щёлкни в её окно");
+    const bare = command.replace(/'[^']*'|"[^"]*"|\\./g, "");
+    if (/[^&>|]&(?![&>\d])|\b(setsid|nohup)\b/.test(bare)) throw new Error("grab не запускает программы в фоне: новое окно перехватит ввод. Программу с окном открой из меню виртуалки или через type с \\n в конце, потом щёлкни в её окно");
     let why = "";
     // Функция уже могла остаться в этом терминале, тогда хватает короткого вызова.
     for (const setup of this.armed ? [false, true] : [true, true]) {
