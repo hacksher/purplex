@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import type { ProviderConfig, ReasoningField } from "./config.ts";
 
 export interface ToolCall {
@@ -11,6 +12,8 @@ export interface Message {
   content: string | null;
   tool_calls?: ToolCall[];
   tool_call_id?: string;
+  /** Путь к картинке, которую модель получит вместе с текстом. */
+  image?: string;
   /** Рассуждения хранятся целиком, чтобы вернуть их модели без изменений. */
   reasoning?: string;
   reasoning_details?: Record<string, unknown>[];
@@ -91,12 +94,30 @@ export function toWire(m: Message, self: string, field: ReasoningField): Record<
   return out;
 }
 
+/** Старые снимки экрана заменяются текстом: они дорогие и уже не соответствуют экрану. */
+const IMAGES = 3;
+
+export function wireMessages(messages: Message[], self: string, field: ReasoningField): Record<string, unknown>[] {
+  const fresh = new Set(messages.filter((m) => m.image).slice(-IMAGES));
+  return messages.map((m) => {
+    const out = toWire(m, self, field);
+    if (!m.image) return out;
+    let data: string | null = null;
+    if (fresh.has(m))
+      try {
+        data = readFileSync(m.image).toString("base64");
+      } catch {}
+    out.content = data === null ? `${m.content}\n[старый снимок убран]` : [{ type: "text", text: m.content ?? "" }, { type: "image_url", image_url: { url: `data:image/jpeg;base64,${data}` } }];
+    return out;
+  });
+}
+
 export async function complete(req: Request): Promise<Completion> {
   const self = `${req.provider}:${req.model}`;
   const body = JSON.stringify({
     ...req.config.extraBody,
     model: req.model,
-    messages: req.messages.map((m) => toWire(m, self, req.config.reasoning ?? "none")),
+    messages: wireMessages(req.messages, self, req.config.reasoning ?? "none"),
     ...(req.tools.length ? { tools: req.tools, tool_choice: "auto" } : {}),
     stream: true,
     stream_options: { include_usage: true },

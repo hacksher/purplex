@@ -40,7 +40,18 @@ export interface OpenApiSource {
   auth?: { header: string; env: string; prefix?: string };
 }
 
+export interface ScreenConfig {
+  /** Модель, которая принимает картинки. На неё Purplex переходит в режиме «Экран». null оставляет текущую. */
+  model: string | null;
+  /** Ширина снимка для модели в точках. */
+  width: number;
+  /** Как модель указывает место: в точках снимка или в долях от 0 до 1000. */
+  coords: "pixels" | "1000";
+}
+
 export interface Config {
+  mode: "terminal" | "screen";
+  screen: ScreenConfig;
   model: string;
   /** Модель для сжатия истории. По умолчанию та же. */
   summaryModel: string | null;
@@ -58,6 +69,8 @@ export interface Config {
 }
 
 export const DEFAULTS: Config = {
+  mode: "terminal",
+  screen: { model: "deploy:deepseek-ai/deepseek-v4.1-flash-1017", width: 1280, coords: "pixels" },
   model: "deploy:deepseek-ai/deepseek-v4.1-flash-1214",
   summaryModel: null,
   profile: "security",
@@ -100,6 +113,7 @@ export function loadConfig(path = join(home(), "config.json")): Config {
     ...structuredClone(DEFAULTS),
     ...user,
     limits: { ...DEFAULTS.limits, ...user.limits },
+    screen: { ...DEFAULTS.screen, ...user.screen },
     providers: structuredClone(DEFAULTS.providers),
   };
   for (const [name, p] of Object.entries(user.providers ?? {})) {
@@ -109,6 +123,8 @@ export function loadConfig(path = join(home(), "config.json")): Config {
     if (!cfg.providers[name].baseUrl) throw new Error(`У провайдера ${name} в ${path} не задан baseUrl`);
   }
   checkApproval(cfg.approval);
+  if (cfg.mode !== "terminal" && cfg.mode !== "screen") throw new Error(`mode в ${path}: terminal или screen`);
+  if (!(cfg.screen.width >= 320) || !["pixels", "1000"].includes(cfg.screen.coords)) throw new Error(`screen в ${path}: width не меньше 320, coords "pixels" или "1000"`);
   for (const [k, v] of Object.entries(cfg.limits)) {
     if (!(k in DEFAULTS.limits)) throw new Error(`Неизвестный лимит: ${k}`);
     if (v !== null && !(typeof v === "number" && v > 0)) throw new Error(`Лимит ${k} должен быть числом больше нуля или null`);

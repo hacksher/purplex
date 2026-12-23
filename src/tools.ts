@@ -13,6 +13,8 @@ export interface ToolContext {
   store: Store;
   engagement: Engagement;
   signal: AbortSignal;
+  /** Передать модели картинку вместе с результатом. */
+  image?: (path: string, note: string) => void;
 }
 
 export interface Tool {
