@@ -24,7 +24,9 @@ export function painter(tty: boolean, env = process.env): Paint {
 /** Вывод модели и команд не должен управлять терминалом или прятать часть команды. */
 export const clean = (s: string) => s.replace(/\r\n/g, "\n").replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069\u200e\u200f]/g, "�");
 
-const LOGO = [
+export const FIRST_RUN = "Purplex выполняет команды модели сразу, без вопросов и лимитов. Запускай его в виртуальной машине или контейнере. Подтверждения включаются так: /approval risky. Это сообщение больше не появится.";
+
+export const LOGO = [
   "██████╗ ██╗   ██╗██████╗ ██████╗ ██╗     ███████╗██╗  ██╗",
   "██╔══██╗██║   ██║██╔══██╗██╔══██╗██║     ██╔════╝╚██╗██╔╝",
   "██████╔╝██║   ██║██████╔╝██████╔╝██║     █████╗   ╚███╔╝",
@@ -46,6 +48,7 @@ export class Terminal implements Ui {
   private queue: string[] = [];
   private waiter: ((s: string | null) => void) | null = null;
   private closed = false;
+  private started = false;
   private mid: "" | "text" | "reasoning" = "";
   private showReasoning: boolean;
   /** Без диалога: служебный вывод уходит в stderr, а в stdout только ответ модели. */
@@ -137,10 +140,13 @@ export class Terminal implements Ui {
   }
 
   toolStart(name: string, preview: string) {
+    this.started = true;
     this.line(`${this.paint("purple", "▸ " + clean(name), true)} ${this.paint("muted", short(clean(preview), 200))}`);
   }
 
-  toolEnd(_name: string, output: string, ok: boolean) {
+  toolEnd(name: string, output: string, ok: boolean, preview: string) {
+    if (this.started) this.started = false;
+    else this.line(`${this.paint("rose", "✗ " + clean(name), true)} ${this.paint("muted", short(clean(preview), 200))}`);
     const rows = clean(output).trimEnd().split("\n");
     const shown = rows.slice(0, 6).map((r) => "  " + this.paint(ok ? "muted" : "rose", short(r, 160)));
     if (rows.length > 6) shown.push("  " + this.paint("deep", `ещё строк: ${rows.length - 6}`));

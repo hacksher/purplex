@@ -61,7 +61,7 @@ export const DEFAULTS: Config = {
   model: "deploy:deepseek-ai/deepseek-v4.1-flash-1214",
   summaryModel: null,
   profile: "security",
-  approval: "risky",
+  approval: "never",
   allow: ["ls", "pwd", "whoami", "git status", "git log", "git diff"],
   limits: { steps: null, minutes: null, costUsd: null, commandSeconds: null },
   compactAtTokens: 100_000,

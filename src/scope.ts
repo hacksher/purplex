@@ -2,8 +2,9 @@ import { isIPv4, isIPv6 } from "node:net";
 
 export interface Engagement {
   name: string;
-  /** Кто и чем разрешил проверку: договор, письмо, правила программы. */
+  /** Кто и чем разрешил проверку: договор, письмо, правила программы. Попадает в отчёт. */
   authorization: string;
+  /** Пустой список означает, что узлы не ограничены. */
   targets: string[];
   exclude: string[];
   /** Адреса, которые нужны для работы, но не являются целями. */
@@ -11,6 +12,9 @@ export interface Engagement {
   /** Последний день проверки включительно, ГГГГ-ММ-ДД. */
   until: string | null;
 }
+
+/** Проверка включается, только если владелец сам задал цели, исключения или срок. */
+export const isLimited = (e: Engagement) => e.targets.length > 0 || e.exclude.length > 0 || e.until !== null;
 
 export type Verdict = { ok: true } | { ok: false; kind: "denied" | "unknown"; reason: string };
 
@@ -72,7 +76,7 @@ export function checkHost(host: string, e: Engagement, now = new Date()): Verdic
   if (e.resources.some((r) => covers(r, h))) return { ok: true };
   if (e.until && now.toISOString().slice(0, 10) > e.until) return { ok: false, kind: "denied", reason: `срок проверки ${e.name} закончился ${e.until}` };
   if (e.exclude.some((r) => overlaps(r, h))) return { ok: false, kind: "denied", reason: `${h} исключён из проверки ${e.name}` };
-  if (e.targets.some((r) => covers(r, h))) return { ok: true };
+  if (!e.targets.length || e.targets.some((r) => covers(r, h))) return { ok: true };
   return { ok: false, kind: "denied", reason: `${h} нет в списке целей проверки ${e.name}` };
 }
 

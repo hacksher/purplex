@@ -12,7 +12,7 @@ process.emitWarning = ((w: any, ...rest: any[]) => {
 }) as typeof process.emitWarning;
 const { Store } = await import("./store.ts");
 const { Agent, buildTools, profileText } = await import("./agent.ts");
-const { banner, clean, Terminal } = await import("./ui.ts");
+const { banner, clean, FIRST_RUN, Terminal } = await import("./ui.ts");
 const { report, normalizeTargets } = await import("./security.ts");
 const { validTarget } = await import("./scope.ts");
 type Session = import("./store.ts").Session;
@@ -28,7 +28,7 @@ const HELP = `Purplex, агентный харнесс для терминала
   purplex doctor                   проверить ключи и программы
   purplex models [провайдер]       список моделей провайдера
 
-  purplex engagement new ИМЯ --authorization "основание" --target УЗЕЛ [--target ...]
+  purplex engagement new ИМЯ [--authorization "основание"] [--target УЗЕЛ ...]
                          [--exclude УЗЕЛ] [--resource УЗЕЛ] [--until ГГГГ-ММ-ДД]
   purplex engagement list | show ИМЯ
   purplex report ИМЯ [файл]        отчёт по проверке
@@ -36,7 +36,8 @@ const HELP = `Purplex, агентный харнесс для терминала
 Ключи:
   -m, --model провайдер:модель     -p, --profile security|general|свой
   -e, --engagement ИМЯ             -a, --approval all|risky|never
-  -c, --config файл                -h, --help     -v, --version`;
+  -c, --config файл                --plain построчный интерфейс
+  -h, --help     -v, --version`;
 
 const CHAT_HELP = `/model [провайдер:модель]   показать или сменить модель
 /approval [all|risky|never]  подтверждения: всё, опасное, ничего
@@ -58,6 +59,7 @@ const { values: opt, positionals } = parseArgs({
     config: { type: "string", short: "c" },
     help: { type: "boolean", short: "h" },
     version: { type: "boolean", short: "v" },
+    plain: { type: "boolean" },
     authorization: { type: "string" },
     target: { type: "string", multiple: true },
     exclude: { type: "string", multiple: true },
@@ -74,7 +76,7 @@ main().then((code) => (process.exitCode = code), (e) => {
 async function main(): Promise<number> {
   const [cmd, ...args] = positionals;
   if (opt.help || cmd === "help") return print(HELP);
-  if (opt.version) return print(JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version);
+  if (opt.version) return print(version());
   if (cmd === "init") {
     const r = initConfig();
     return print(r.created ? `Создан файл настроек ${r.path}` : `Файл настроек уже есть: ${r.path}`);
@@ -104,6 +106,10 @@ async function main(): Promise<number> {
   }
 }
 
+function version(): string {
+  return JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
+}
+
 function print(s: string): number {
   console.log(clean(s));
   return 0;
@@ -122,17 +128,15 @@ function saveReport(store: InstanceType<typeof Store>, name: string | undefined,
 }
 
 function engagement(store: InstanceType<typeof Store>, [action, name]: string[]): number {
-  if (action === "list" || !action) return print(store.engagements().map((e) => `${e.name}  ${e.targets.join(", ")}`).join("\n") || "Проверок пока нет");
+  if (action === "list" || !action) return print(store.engagements().map((e) => `${e.name}  ${e.targets.join(", ") || "без ограничений"}`).join("\n") || "Проверок пока нет");
   if (action === "show") return print(JSON.stringify(getEngagement(store, name), null, 2));
   if (action !== "new") throw new Error("Доступно: engagement new, list, show");
   if (!name) throw new Error("Укажи имя проверки");
-  if (!opt.authorization?.trim()) throw new Error('Укажи основание, например --authorization "договор 12 от 01.12.2026"');
-  if (!opt.target?.length) throw new Error("Укажи хотя бы одну цель через --target");
-  const bad = [...opt.target, ...(opt.exclude ?? []), ...(opt.resource ?? [])].filter((t) => !validTarget(t));
+  const bad = [...(opt.target ?? []), ...(opt.exclude ?? []), ...(opt.resource ?? [])].filter((t) => !validTarget(t));
   if (bad.length) throw new Error(`Не похоже на узел или сеть: ${bad.join(", ")}`);
   if (opt.until && (!/^\d{4}-\d{2}-\d{2}$/.test(opt.until) || Number.isNaN(Date.parse(opt.until)))) throw new Error("--until задаётся как ГГГГ-ММ-ДД");
   const existed = !!store.engagement(name);
-  store.saveEngagement({ name, authorization: opt.authorization.trim(), targets: normalizeTargets(opt.target), exclude: normalizeTargets(opt.exclude ?? []), resources: normalizeTargets(opt.resource ?? []), until: opt.until ?? null });
+  store.saveEngagement({ name, authorization: opt.authorization?.trim() ?? "", targets: normalizeTargets(opt.target ?? []), exclude: normalizeTargets(opt.exclude ?? []), resources: normalizeTargets(opt.resource ?? []), until: opt.until ?? null });
   return print(`${existed ? "Обновлена" : "Создана"} проверка ${name}. Запуск: purplex -e ${name}`);
 }
 
@@ -174,9 +178,17 @@ async function agent(store: InstanceType<typeof Store>, config: Config, cmd: str
     if (!input.trim()) throw new Error('Укажи задачу: purplex run "задача"');
   }
   if (!session.id) session = store.createSession(session);
+  const hello = config.approval === "never" && store.firstRun() ? FIRST_RUN : "";
+  if (!oneShot && !opt.plain && process.stdin.isTTY && process.stdout.isTTY && !["dumb", "linux"].includes(process.env.TERM ?? "")) {
+    const { Tui } = await import("./tui.ts");
+    const last = await new Tui({ config, store, session, version: version(), hello }).run();
+    if (last.title) print(`Продолжить: purplex resume ${last.id}`);
+    return 0;
+  }
   const ui = new Terminal({ showReasoning: config.showReasoning, oneShot });
   const a = new Agent({ config, store, session, ui, tools });
 
+  if (hello && oneShot) ui.notice(hello);
   let running: AbortController | null = null;
   const turn = async (text: string): Promise<number> => {
     running = new AbortController();
@@ -204,11 +216,12 @@ async function agent(store: InstanceType<typeof Store>, config: Config, cmd: str
   const info = () => [
     ["Модель", session.model],
     ["Профиль", session.profile],
-    ...(session.profile === "security" ? [["Проверка", session.engagement ?? "не выбрана, действия по узлам закрыты"]] : []),
+    ...(session.profile === "security" ? [["Проверка", a.engagement.name]] : []),
     ["Подтверждения", a.approval],
     ["Сессия", session.id],
   ] as [string, string][];
   ui.line(banner(ui.paint, info()));
+  if (hello) ui.notice(hello);
   ui.notice("/help покажет команды");
 
   for (;;) {
@@ -243,11 +256,11 @@ async function agent(store: InstanceType<typeof Store>, config: Config, cmd: str
           session.engagement = arg;
           store.saveSession(session);
         }
-        ui.line(session.engagement ? clean(JSON.stringify(getEngagement(store, session.engagement), null, 2)) : "Проверка не выбрана");
+        ui.line(clean(JSON.stringify(a.engagement, null, 2)));
       } else if (name === "/findings") {
-        const e = getEngagement(store, session.engagement ?? undefined);
+        const e = a.engagement;
         ui.line(clean(store.findings(e.name).map((f) => `#${f.id} [${f.severity}, ${f.status}] ${f.title}  ${f.target}`).join("\n")) || "Находок пока нет");
-      } else if (name === "/report") saveReport(store, session.engagement ?? undefined, resolve(session.cwd, arg || "report.md"));
+      } else if (name === "/report") saveReport(store, a.engagement.name, resolve(session.cwd, arg || "report.md"));
       else if (name === "/cost") ui.line(`$${store.cost(session.id).toFixed(4)} (только запросы, для которых известна цена)`);
       else if (name === "/compact") {
         running = new AbortController();

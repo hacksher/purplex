@@ -5,8 +5,8 @@ import { fileURLToPath } from "node:url";
 import { home, resolveKey, secretEnvNames, splitModel, type ApprovalMode, type Config } from "./config.ts";
 import { complete, type Completion, type Message, type ToolCall } from "./llm.ts";
 import { loadOpenApi } from "./openapi.ts";
-import type { Engagement, Verdict } from "./scope.ts";
-import { engagementPrompt, SECURITY_TOOLS } from "./security.ts";
+import { isLimited, type Engagement } from "./scope.ts";
+import { DEFAULT_ENGAGEMENT, engagementPrompt, SECURITY_TOOLS } from "./security.ts";
 import type { Session, Store } from "./store.ts";
 import { clip, CORE_TOOLS, customTool, schema, type Tool, type ToolContext } from "./tools.ts";
 
@@ -16,7 +16,8 @@ export interface Ui {
   text(s: string): void;
   reasoning(s: string): void;
   toolStart(name: string, preview: string): void;
-  toolEnd(name: string, output: string, ok: boolean): void;
+  /** Без toolStart означает, что действие отклонено до запуска. */
+  toolEnd(name: string, output: string, ok: boolean, preview: string): void;
   /** Отказ или сообщение провайдера. Показывается как есть. */
   refusal(from: string, text: string): void;
   notice(s: string): void;
@@ -67,8 +68,23 @@ export class Agent {
     this.approval = o.config.approval;
   }
 
-  get engagement(): Engagement | null {
-    return (this.session.engagement && this.store.engagement(this.session.engagement)) || null;
+  /** Выбранная проверка или общая папка для находок без ограничений. */
+  get engagement(): Engagement {
+    const e = this.store.engagement(this.session.engagement ?? DEFAULT_ENGAGEMENT.name);
+    if (e) return e;
+    this.store.saveEngagement(DEFAULT_ENGAGEMENT);
+    return DEFAULT_ENGAGEMENT;
+  }
+
+  /** Размер последнего запроса в токенах. */
+  get contextTokens(): number {
+    return this.lastPromptTokens;
+  }
+
+  setProfile(name: string, tools: Tool[]) {
+    this.session.profile = name;
+    this.tools = tools;
+    this.store.saveSession(this.session);
   }
 
   systemPrompt(): string {
@@ -173,21 +189,20 @@ export class Agent {
       }
       this.ui.toolStart(name, preview);
       const out = this.redact(await tool.run(args, ctx));
-      this.ui.toolEnd(name, out, true);
+      this.ui.toolEnd(name, out, true, preview);
       return out;
     } catch (e) {
       if (signal.aborted) throw e;
       const text = this.redact(`Ошибка: ${(e as Error).message}`);
-      this.ui.toolEnd(name, text, false);
+      this.ui.toolEnd(name, text, false, preview);
       return text;
     }
   }
 
   /** Все проверки до запуска: сначала цели, затем подтверждения. */
   private async decide(tool: Tool, args: any, ctx: ToolContext): Promise<{ ask: boolean }> {
-    if (this.session.profile === "security" && tool.scope) {
-      const none: Engagement = { name: "(не выбрана)", authorization: "", targets: [], exclude: [], resources: [], until: null };
-      const v: Verdict = tool.scope(args, ctx.engagement ?? none);
+    if (this.session.profile === "security" && tool.scope && isLimited(ctx.engagement)) {
+      const v = tool.scope(args, ctx.engagement);
       if (!v.ok) throw new Error(`Проверка целей: ${v.reason}`);
     }
     if (this.approval === "never" || this.always.has(tool.name)) return { ask: false };

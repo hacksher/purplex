@@ -55,7 +55,7 @@ export const call = (name: string, args: object, extra: object = {}) => {
 };
 
 export function config(url: string, patch: Partial<Config> = {}): Config {
-  return { ...structuredClone(DEFAULTS), model: "mock:m", profile: "general", providers: { mock: { baseUrl: url, apiKeyEnv: "MOCK_KEY", reasoning: "reasoning_details" } }, ...patch };
+  return { ...structuredClone(DEFAULTS), model: "mock:m", profile: "general", approval: "risky", providers: { mock: { baseUrl: url, apiKeyEnv: "MOCK_KEY", reasoning: "reasoning_details" } }, ...patch };
 }
 
 export class FakeUi implements Ui {

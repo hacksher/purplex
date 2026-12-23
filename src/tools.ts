@@ -11,7 +11,7 @@ export interface ToolContext {
   cwd: string;
   config: Config;
   store: Store;
-  engagement: Engagement | null;
+  engagement: Engagement;
   signal: AbortSignal;
 }
 

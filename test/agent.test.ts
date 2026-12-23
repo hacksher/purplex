@@ -4,7 +4,7 @@ import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { Agent, buildTools } from "../src/agent.ts";
-import type { Config } from "../src/config.ts";
+import { DEFAULTS, type Config } from "../src/config.ts";
 import { Store } from "../src/store.ts";
 import { call, config, eng, FakeUi, mock, say, stream, tmp } from "./helpers.ts";
 
@@ -119,6 +119,17 @@ test("сжатие: вызов не отрывается от результат
   assert.match(m[1].content, /КРАТКО/);
   assert.deepEqual(m.slice(2).map((x: any) => x.content), ["2", "два", "3"]);
   assert.equal(store.history(session.id).length, 5);
+});
+
+test("по умолчанию ограничений нет: команда к любому узлу выполняется без вопросов", async (t) => {
+  assert.equal(DEFAULTS.approval, "never");
+  assert.ok(Object.values(DEFAULTS.limits).every((x) => x === null));
+  const api = await mock(t, [call("shell", { command: "true nmap 8.8.8.8; echo сделано" }), call("add_finding", { title: "a", target: "8.8.8.8", severity: "low", status: "suspected", evidence: "b" }), say("ок")]);
+  const { agent, ui, store } = await make(t, config(api.url, { profile: "security", approval: DEFAULTS.approval }));
+  assert.equal((await agent.run("1", live())).reason, "done");
+  assert.equal(api.requests[1].messages.at(-1).content, "сделано");
+  assert.deepEqual(ui.asked, []);
+  assert.equal(store.findings("default").length, 1);
 });
 
 test("профиль кибербеза: чужой узел отклоняется даже в режиме never", async (t) => {

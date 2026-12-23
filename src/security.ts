@@ -1,13 +1,13 @@
 import { readFile, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
-import { checkHost, normalizeHost, type Engagement } from "./scope.ts";
+import { checkHost, isLimited, normalizeHost, type Engagement } from "./scope.ts";
 import { SEVERITIES, STATUSES, type Finding, type Service, type Severity, type Store } from "./store.ts";
 import { clip, isInside, object, str, type Tool, type ToolContext } from "./tools.ts";
 
-const need = (c: ToolContext): Engagement => {
-  if (!c.engagement) throw new Error("Проверка не выбрана. Владелец создаёт её командой: purplex engagement new");
-  return c.engagement;
-};
+/** Сюда складываются находки, пока владелец не завёл отдельную проверку. */
+export const DEFAULT_ENGAGEMENT: Engagement = { name: "default", authorization: "", targets: [], exclude: [], resources: [], until: null };
+
+const need = (c: ToolContext): Engagement => c.engagement;
 
 const unxml = (s: string) =>
   s.replace(/&(#x[0-9a-f]+|#\d+|\w+);/gi, (m, e: string) => {
@@ -73,8 +73,8 @@ export function report(store: Store, e: Engagement): string {
   return [
     `# Отчёт о проверке: ${e.name}`,
     `Дата: ${new Date().toISOString().slice(0, 10)}`,
-    `Основание: ${e.authorization}`,
-    `Цели: ${e.targets.join(", ")}${e.exclude.length ? `. Исключены: ${e.exclude.join(", ")}` : ""}`,
+    `Основание: ${e.authorization || "не указано"}`,
+    `Цели: ${e.targets.join(", ") || "список не задан"}${e.exclude.length ? `. Исключены: ${e.exclude.join(", ")}` : ""}`,
     "## Сводка",
     live.length ? ["| Уровень | Находок |", "| --- | --- |", ...SEVERITIES.map((s) => `| ${name[s]} | ${live.filter((f) => f.severity === s).length} |`)].join("\n") : "Уязвимости не найдены.",
     ...(live.length ? ["## Находки"] : []),
@@ -176,12 +176,13 @@ export const SECURITY_TOOLS: Tool[] = [
   },
 ];
 
-export function engagementPrompt(e: Engagement | null): string {
-  if (!e) return "Проверка не выбрана, поэтому команды и запросы к узлам отклоняются. Разбор файлов, кода и вопросы доступны. Если нужны активные действия, попроси владельца создать проверку: purplex engagement new.";
+export function engagementPrompt(e: Engagement): string {
+  if (!isLimited(e)) return "Список целей не задан, харнесс узлы не ограничивает. Работай по тем узлам, которые назвал владелец, и сам на посторонние не переходи.";
   return [
     `Проверка: ${e.name}`,
-    `Основание: ${e.authorization}`,
-    `Цели: ${e.targets.join(", ")}`,
+    `Основание: ${e.authorization || "не указано"}`,
+    `Цели: ${e.targets.join(", ") || "любые, кроме исключённых"}`,
+    "Харнесс сверяет адреса до запуска, поэтому указывай цель прямо в команде. Если узел отклонён, не ищи обход, а скажи владельцу.",
     `Исключены: ${e.exclude.join(", ") || "нет"}`,
     `Вспомогательные адреса: ${e.resources.join(", ") || "нет"}`,
     `Срок: ${e.until ? `до ${e.until} включительно` : "не задан"}`,

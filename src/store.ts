@@ -56,6 +56,14 @@ export class Store {
     `);
   }
 
+  /** true только один раз за всё время. */
+  firstRun(): boolean {
+    const { user_version } = this.db.prepare("PRAGMA user_version").get() as { user_version: number };
+    if (user_version) return false;
+    this.db.exec("PRAGMA user_version = 1");
+    return true;
+  }
+
   close() {
     this.db.close();
   }
@@ -91,6 +99,11 @@ export class Store {
     const messages = rows.map((r) => ({ seq: r.seq, message: JSON.parse(r.json) as Message }));
     if (summary) messages.unshift({ seq: summary.after, message: { role: "user", content: `Краткое содержание предыдущей части работы:\n\n${summary.text}` } });
     return messages;
+  }
+
+  /** Все сообщения сессии, включая сжатые: для показа человеку. */
+  transcript(session: string): Message[] {
+    return (this.db.prepare("SELECT json FROM entries WHERE session = ? AND kind = 'message' ORDER BY seq").all(session) as { json: string }[]).map((r) => JSON.parse(r.json));
   }
 
   cost(session: string): number {
