@@ -127,12 +127,13 @@ test("экран: щелчок, ввод, снимок и остановка к�
   kids.push(spawn("xterm", ["-geometry", "90x26+40+40", "-e", "env PS1='$ ' sh"], { stdio: "ignore" }));
   await wait(1200);
   const vm = new Screen(c.screen, "w").tool();
-  const grab = async (text: string) => String(await vm.run({ action: "grab", text }, { config: c, cwd: dir, signal: new AbortController().signal } as never)).split("\nЭкран:")[0]!.replace("Точный вывод команды:\n", "");
-  await act({ action: "click", x: 200, y: 150 });
+  const grab = async (text: string) => String(await vm.run({ action: "grab", text, x: 200, y: 150 }, { config: c, cwd: dir, signal: new AbortController().signal } as never)).split("\nЭкран:")[0]!.replace("Точный вывод команды:\n", "");
   assert.equal(await grab("printf '%s' 'FLAG{O8S2nnc__l1I|Ёж}'"), "FLAG{O8S2nnc__l1I|Ёж}");
   assert.equal(await grab("sleep 2; seq 300; ls /нет"), `${[...Array(300).keys()].map((n) => n + 1).join("\n")}\n${execFileSync("sh", ["-c", "ls /нет 2>&1 || :"], { encoding: "utf8" }).trim()}`);
   assert.match(await grab("seq 9999"), /обрезан на 3000/);
   assert.equal(await grab("true"), "(пустой вывод)");
+  await assert.rejects(grab("mousepad x >/dev/null 2>&1 & sleep 1"), /в фоне/);
+  assert.equal(await grab("echo 'a&b' 2>&1 && echo c"), "a&b\nc");
 
   // open сам находит браузер и дожидается его окна.
   writeFileSync(join(dir, "firefox-esr"), `#!/bin/sh\nsleep 1\nexec xterm -T "Browser $1" -e "sleep 30; : ${dir}"\n`, { mode: 0o755 });
