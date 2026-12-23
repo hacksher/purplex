@@ -4,7 +4,7 @@ import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { complete, toWire } from "../src/llm.ts";
-import { splitModel } from "../src/config.ts";
+import { loadConfig, splitModel } from "../src/config.ts";
 import { toolsFromSpec } from "../src/openapi.ts";
 import { checkCommand, checkHost, validTarget } from "../src/scope.ts";
 import { parseNmap, parseNuclei, report } from "../src/security.ts";
@@ -127,4 +127,20 @@ test("вывод: управляющие символы видны, цвет о�
   assert.equal(painter(true, { NO_COLOR: "1" })("violet", "x"), "x");
   assert.equal(painter(true, { COLORTERM: "truecolor" })("violet", "x"), "\x1b[38;2;183;148;246mx\x1b[0m");
   assert.equal(painter(true, {})("violet", "x"), "\x1b[38;5;141mx\x1b[0m");
+});
+
+test("настройки: частичная правка провайдера сохраняет остальные поля", () => {
+  const path = join(tmp(), "config.json");
+  const load = (providers: unknown) => {
+    writeFileSync(path, JSON.stringify({ providers }));
+    return loadConfig(path).providers;
+  };
+  const p = load({ deploy: { baseUrl: "http://x/v1" }, local: { baseUrl: "http://y/v1" } });
+  assert.equal(p.deploy?.baseUrl, "http://x/v1");
+  assert.equal(p.deploy?.apiKeyEnv, "DEPLOY_API_KEY");
+  assert.equal(p.deploy?.reasoning, "reasoning_content");
+  assert.equal(p.local?.baseUrl, "http://y/v1");
+  assert.ok(p.openrouter);
+  assert.throws(() => load({ deploy: { keyEnv: "K" } }), /keyEnv/);
+  assert.throws(() => load({ local: { apiKeyEnv: "K" } }), /baseUrl/);
 });

@@ -131,7 +131,9 @@ export function paintLine(l: Line, depth: Depth): string {
 export function markdown(src: string, w: number): Line[] {
   const out: Line[] = [];
   let code = false;
-  for (const raw of src.split("\n")) {
+  const rows = src.split("\n");
+  for (let i = 0; i < rows.length; i++) {
+    const raw = rows[i]!;
     if (/^\s*(```|~~~)/.test(raw)) {
       code = !code;
       const lang = raw.replace(/^\s*[`~]+/, "").trim();
@@ -141,6 +143,16 @@ export function markdown(src: string, w: number): Line[] {
     if (code) {
       for (const l of wrap([{ t: " " + raw, f: "lilac" }], w - 1, 1)) out.push(fit(l, w, "panel"));
       continue;
+    }
+    if (raw.includes("|") && /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/.test(rows[i + 1] ?? "") && rows[i + 1]!.includes("|")) {
+      let end = i + 2;
+      while (rows[end]?.includes("|")) end++;
+      const t = table(rows.slice(i, end), w);
+      if (t) {
+        out.push(...t);
+        i = end - 1;
+        continue;
+      }
     }
     const head = /^#{1,6}\s+(.*)/.exec(raw);
     if (head) {
@@ -154,6 +166,43 @@ export function markdown(src: string, w: number): Line[] {
       out.push(...wrap([{ t: lead, f: "violet" }, ...inline(item[3]!)], w, width(lead)));
     } else out.push(...wrap(inline(raw), w));
   }
+  return out;
+}
+
+const cells = (row: string): string[] =>
+  row.trim().replace(/^\|/, "").replace(/(?<!\\)\|$/, "").split(/(?<!\\)\|/).map((c) => c.trim().replace(/\\\|/g, "|"));
+
+/** Таблица Markdown с выравниванием. null, если колонки не помещаются по ширине. */
+function table(rows: string[], w: number): Line[] | null {
+  const marks = cells(rows[1]!);
+  const head = cells(rows[0]!).map((c): Line => inline(c).map((s) => ({ ...s, f: "lilac", bold: true })));
+  const n = head.length;
+  if (marks.length !== n) return null;
+  const body = [head, ...rows.slice(2).map((r) => cells(r).map(inline))];
+  const size = head.map((_, c) => Math.max(1, ...body.map((r) => lineWidth(r[c] ?? []))));
+  const room = w - 3 * (n - 1);
+  for (let extra = size.reduce((a, b) => a + b, 0) - room; extra > 0; extra--) {
+    const big = size.indexOf(Math.max(...size));
+    if (size[big]! <= 4) return null;
+    size[big]!--;
+  }
+  const out: Line[] = [];
+  body.forEach((r, y) => {
+    const parts = size.map((k, c) => wrap(r[c] ?? [], k));
+    for (let j = 0; j < Math.max(...parts.map((p) => p.length)); j++) {
+      const l: Line = [];
+      parts.forEach((p, c) => {
+        const cell = p[j] ?? [];
+        const pad = size[c]! - lineWidth(cell);
+        const m = marks[c]!;
+        const left = !m.endsWith(":") ? 0 : m.startsWith(":") ? pad >> 1 : pad;
+        if (c) l.push({ t: " │ ", f: "muted" });
+        l.push({ t: " ".repeat(left) }, ...cell, { t: " ".repeat(pad - left) });
+      });
+      out.push(l);
+    }
+    if (!y) out.push([{ t: size.map((k) => "─".repeat(k)).join("─┼─"), f: "muted" }]);
+  });
   return out;
 }
 

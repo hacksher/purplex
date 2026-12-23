@@ -17,6 +17,14 @@ test("ширина, обрезка и перенос", () => {
   for (const l of markdown("# H\n- пункт **важно** `код` и длинный хвост строки\n```sh\nnmap -sV 10.0.0.1 -oX очень-длинное-имя.xml\n```", 20)) assert.ok(lineWidth(l) <= 20, text(l));
 });
 
+test("таблицы Markdown", () => {
+  const src = "до\n| Порт | Сервис |\n|---:|:---|\n| 22 | **ssh** |\n| 8080 | a\\|b |\nпосле";
+  assert.deepEqual(markdown(src, 40).map(text), ["до", "Порт │ Сервис", "─────┼───────", "  22 │ ssh   ", "8080 │ a|b   ", "после"]);
+  const long = "| Имя | Описание |\n|---|---|\n| x | очень длинное описание найденной уязвимости |";
+  for (const w of [8, 14, 20, 30]) for (const l of markdown(long, w)) assert.ok(lineWidth(l) <= w, text(l));
+  assert.equal(text(markdown("ps aux | grep x\nобычный текст", 40)[0]!), "ps aux | grep x");
+});
+
 test("клавиши: последовательности по частям, вставка, мышь, Esc", async () => {
   const got: Key[] = [];
   const k = new Keys((x) => got.push(x));

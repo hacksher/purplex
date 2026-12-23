@@ -82,6 +82,8 @@ export const DEFAULTS: Config = {
   openapi: [],
 };
 
+const PROVIDER_KEYS = ["baseUrl", "apiKeyEnv", "apiKeyCommand", "headers", "reasoning", "extraBody", "prices"];
+
 export const home = () => process.env.PURPLEX_HOME ?? join(homedir(), ".purplex");
 
 export function loadConfig(path = join(home(), "config.json")): Config {
@@ -98,8 +100,14 @@ export function loadConfig(path = join(home(), "config.json")): Config {
     ...structuredClone(DEFAULTS),
     ...user,
     limits: { ...DEFAULTS.limits, ...user.limits },
-    providers: { ...structuredClone(DEFAULTS.providers), ...user.providers },
+    providers: structuredClone(DEFAULTS.providers),
   };
+  for (const [name, p] of Object.entries(user.providers ?? {})) {
+    const extra = Object.keys(p).filter((k) => !PROVIDER_KEYS.includes(k));
+    if (extra.length) throw new Error(`Неизвестные настройки провайдера ${name} в ${path}: ${extra.join(", ")}`);
+    cfg.providers[name] = { ...cfg.providers[name], ...p };
+    if (!cfg.providers[name].baseUrl) throw new Error(`У провайдера ${name} в ${path} не задан baseUrl`);
+  }
   checkApproval(cfg.approval);
   for (const [k, v] of Object.entries(cfg.limits)) {
     if (!(k in DEFAULTS.limits)) throw new Error(`Неизвестный лимит: ${k}`);
