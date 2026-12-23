@@ -17,6 +17,8 @@ test("экран: клавиши и подсказки, когда режим н
   assert.equal(keyName("esc"), "Escape");
   assert.equal(keyName("f5"), "F5");
   assert.equal(keyName("+"), "plus");
+  assert.equal(keyName("ctrl++"), "ctrl+plus");
+  assert.equal(keyName("ctrl+-"), "ctrl+minus");
   assert.throws(() => keyName("a;b"));
 });
 
@@ -99,12 +101,19 @@ test("экран: щелчок, ввод, снимок и остановка к�
   assert.equal((await a.run("ещё", new AbortController().signal)).reason, "aborted");
   assert.ok(Date.now() - from < 5000);
 
+  // open сам находит браузер и дожидается его окна.
+  writeFileSync(join(dir, "firefox-esr"), `#!/bin/sh\nsleep 1\nexec xterm -T "Browser $1" -e "sleep 30; : ${dir}"\n`, { mode: 0o755 });
+  process.env.PATH = `${dir}:${process.env.PATH}`;
+  const open = (text: string) => new Screen(c.screen, "w").tool().run({ action: "open", text }, { config: c, cwd: dir, signal: new AbortController().signal } as never);
+  assert.match(JSON.stringify(await open("http://127.0.0.1:1/x")), /Активно окно: «Browser http:..127.0.0.1:1.x»/);
+  await assert.rejects(open("rm -rf"), /http/);
+
   // Слежение переживает сбой, а если не поднимается, работа останавливается с причиной.
   const s = new Screen(c.screen, "w");
   let stops = 0;
   let lost = "";
   const off = await s.watch(() => stops++, (why) => (lost = why));
-  const kill = () => execFileSync("pkill", ["-f", "libX11.so.6"]);
+  const kill = () => execFileSync("pkill", ["-P", String(process.pid), "-f", "libX11.so.6"]);
   kill();
   await wait(700);
   x("key", "--delay", "80", "Escape");
