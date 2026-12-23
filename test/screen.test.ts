@@ -7,7 +7,7 @@ import { test } from "node:test";
 import { setTimeout as wait } from "node:timers/promises";
 import { Agent, buildTools } from "../src/agent.ts";
 import { wireMessages } from "../src/llm.ts";
-import { keyName, Screen, screenProblem } from "../src/screen.ts";
+import { checkScreen, keyName, readCoords, Screen } from "../src/screen.ts";
 import { Store } from "../src/store.ts";
 import { call, config, FakeUi, mock, say, tmp } from "./helpers.ts";
 
@@ -18,11 +18,25 @@ test("экран: клавиши и подсказки, когда режим н
   assert.equal(keyName("f5"), "F5");
   assert.equal(keyName("+"), "plus");
   assert.throws(() => keyName("a;b"));
-  const yes = () => true;
-  assert.match(screenProblem({ DISPLAY: ":0", WAYLAND_DISPLAY: "wayland-0" }, yes)!, /Wayland/);
-  assert.match(screenProblem({}, yes)!, /DISPLAY/);
-  assert.match(screenProblem({ DISPLAY: ":0" }, (p) => p === "convert")!, /install -y xdotool xinput$/);
-  assert.equal(screenProblem({ DISPLAY: ":0" }, (p) => p !== "convert"), null);
+});
+
+test("экран: диагностика называет причину", async () => {
+  const ok = async (cmd: string) => ({ code: 0, output: cmd === "xdotool" ? "1600 900" : cmd === "python3" ? "ready" : "Virtual core pointer" });
+  const last = async (o: object) => (await checkScreen({ env: { DISPLAY: ":0" }, installed: () => true, run: ok, root: false, ...o })).at(-1)!;
+  assert.match((await last({ env: {} })).detail, /DISPLAY=:0/);
+  assert.match((await last({ env: { WSL_DISTRO_NAME: "kali" } })).detail, /Win-KeX/);
+  assert.match((await last({ env: { WAYLAND_DISPLAY: "w" } })).detail, /Wayland/);
+  assert.match((await last({ installed: (p: string) => p === "convert" || p === "python3" })).detail, /install -y xdotool xinput$/);
+  const no = async () => ({ code: 1, output: "Can't open display" });
+  assert.match((await last({ run: no, root: true })).detail, /root/);
+  assert.match((await last({ run: no })).detail, /XAUTHORITY/);
+  assert.match((await last({ run: async () => ({ code: 0, output: "running xinput against an Xwayland server" }) })).detail, /Wayland/);
+  // Win-KeX: переменная Wayland есть, но сервер настоящий.
+  assert.equal((await last({ env: { DISPLAY: ":1", WAYLAND_DISPLAY: "wayland-0", WSL_DISTRO_NAME: "kali" } })).name, "снимок экрана");
+  assert.equal(readCoords("960, 200"), "pixels");
+  assert.equal(readCoords('{"x": 751, "y": 248}'), "1000");
+  assert.equal(readCoords("10,10"), null);
+  assert.equal(readCoords("не вижу"), null);
 });
 
 test("экран: модель получает только два последних снимка", () => {
@@ -34,7 +48,7 @@ test("экран: модель получает только два послед
   assert.match(w[2].content, /убран/);
 });
 
-const missing = ["Xvfb", "xdotool", "xinput", "convert", "xterm", "openbox"].filter((p) => !existsSync("/usr/bin/" + p));
+const missing = ["Xvfb", "xdotool", "xinput", "python3", "convert", "xterm", "openbox"].filter((p) => !existsSync("/usr/bin/" + p));
 
 test("экран: щелчок, ввод, снимок и остановка клавишей Esc", { skip: missing.length ? `нет ${missing.join(", ")}` : false, timeout: 60_000 }, async (t) => {
   const dir = tmp();
@@ -46,6 +60,8 @@ test("экран: щелчок, ввод, снимок и остановка к�
   delete process.env.WAYLAND_DISPLAY;
   delete process.env.XDG_SESSION_TYPE;
   await wait(1000);
+  // Подписка занята, как на настоящем рабочем столе: раньше слежение за Esc от этого падало.
+  kids.push(spawn("xinput", ["test-xi2", "--root"], { stdio: "ignore" }));
   kids.push(spawn("openbox", [], { stdio: "ignore" }));
   await wait(500);
   const x = (...a: string[]) => execFileSync("xdotool", a, { encoding: "utf8" });
@@ -78,10 +94,26 @@ test("экран: щелчок, ввод, снимок и остановка к�
   assert.equal(Buffer.from(sent.content[1].image_url.url.split(",")[1], "base64").subarray(0, 2).toString("hex"), "ffd8");
   assert.equal(m.requests[2].messages.at(-2).role, "tool");
 
-  setTimeout(() => x("key", "Escape"), 1500);
+  setTimeout(() => x("key", "--delay", "80", "Escape"), 1500);
   const from = Date.now();
   assert.equal((await a.run("ещё", new AbortController().signal)).reason, "aborted");
   assert.ok(Date.now() - from < 5000);
+
+  // Слежение переживает сбой, а если не поднимается, работа останавливается с причиной.
+  const s = new Screen(c.screen, "w");
+  let stops = 0;
+  let lost = "";
+  const off = await s.watch(() => stops++, (why) => (lost = why));
+  const kill = () => execFileSync("pkill", ["-f", "libX11.so.6"]);
+  kill();
+  await wait(700);
+  x("key", "--delay", "80", "Escape");
+  await wait(300);
+  assert.equal(stops, 1);
+  assert.equal(lost, "");
+  for (let i = 0; i < 3; i++) kill(), await wait(500);
+  assert.match(lost, /python3/);
+  off();
 
   await a.setMode("terminal");
   assert.equal(a.mode, "terminal");

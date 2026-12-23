@@ -181,8 +181,8 @@ export class Tui implements Ui {
     this.session = session;
     this.agent = new Agent({ config: this.config, store: this.store, session, ui: this, tools });
     this.agent.approval = approval;
-    if (mode === "screen") await this.guard(() => this.setMode(mode));
     this.items = [];
+    if (mode === "screen") await this.setMode(mode);
     this.scroll = 0;
     const calls = new Map<string, Item & { kind: "tool" }>();
     for (const m of this.store.transcript(session.id)) {
@@ -457,7 +457,14 @@ export class Tui implements Ui {
   }
 
   private async setMode(mode: Mode) {
-    const note = await this.agent.setMode(mode);
+    let note: string;
+    try {
+      note = await this.agent.setMode(mode);
+    } catch (e) {
+      // Причина длинная, её нужно успеть прочитать, поэтому она остаётся на экране.
+      note = `${(e as Error).message}\nПолная проверка: purplex doctor`;
+      if (this.items.length) return void this.items.push({ kind: "error", text: note });
+    }
     if (!note) return;
     if (this.items.length) return this.say(note);
     this.hello = [this.warning, note].filter(Boolean).join("\n\n");

@@ -101,7 +101,7 @@ export class Agent {
       this.store.saveSession(this.session);
       return "Режим «Терминал»: только команды";
     }
-    const why = screenProblem();
+    const why = await screenProblem();
     if (why) throw new Error(why);
     if (model && model !== this.session.model) {
       const { provider, config } = splitModel(model, this.config);
@@ -149,7 +149,7 @@ export class Agent {
     this.image = null;
     try {
       if (screen) unwatch = await screen.watch(() => esc.abort(), (why) => {
-        this.ui.notice(`Клавиша Esc больше не отслеживается (${why}), поэтому работа остановлена`);
+        this.ui.notice(`Слежение за клавишей Esc оборвалось и не восстановилось (${why}). Работа остановлена, чтобы Purplex не управлял мышью без экстренной остановки. Отправь задачу ещё раз или проверь: purplex doctor`);
         esc.abort();
       });
       for (let step = 1; ; step++) {

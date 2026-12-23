@@ -1,9 +1,9 @@
 #!/usr/bin/env node
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { delimiter, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { checkApproval, initConfig, loadConfig, resolveKey, splitModel, type Config } from "./config.ts";
-import { listModels } from "./llm.ts";
+import { checkApproval, home, initConfig, loadConfig, resolveKey, splitModel, type Config } from "./config.ts";
+import { complete, listModels } from "./llm.ts";
 
 // node:sqlite в Node 22 помечен как экспериментальный, предупреждение при каждом запуске не нужно.
 const warn = process.emitWarning.bind(process);
@@ -15,7 +15,7 @@ const { Agent, buildTools, profileText } = await import("./agent.ts");
 const { banner, clean, FIRST_RUN, Terminal } = await import("./ui.ts");
 const { report, normalizeTargets } = await import("./security.ts");
 const { validTarget } = await import("./scope.ts");
-const { checkMode, MODES, screenProblem } = await import("./screen.ts");
+const { checkMode, checkScreen, MODES, readCoords, testImage } = await import("./screen.ts");
 type Session = import("./store.ts").Session;
 type Engagement = import("./scope.ts").Engagement;
 
@@ -26,7 +26,7 @@ const HELP = `Purplex, агентный харнесс для терминала
   purplex resume [id]              продолжить сессию, без id последнюю
   purplex sessions                 список сессий
   purplex init                     создать файл настроек
-  purplex doctor                   проверить ключи и программы
+  purplex doctor                   проверить ключи, программы, экран и ответ модели
   purplex models [провайдер]       список моделей провайдера
 
   purplex engagement new ИМЯ [--authorization "основание"] [--target УЗЕЛ ...]
@@ -147,19 +147,50 @@ function engagement(store: InstanceType<typeof Store>, [action, name]: string[])
   return print(`${existed ? "Обновлена" : "Создана"} проверка ${name}. Запуск: purplex -e ${name}`);
 }
 
-function doctor(config: Config): number {
+async function doctor(config: Config): Promise<number> {
   const has = (p: string) => (process.env.PATH ?? "").split(delimiter).some((d) => d && existsSync(join(d, p)));
   const tools = ["nmap", "nuclei", "ffuf", "gobuster", "sqlmap", "whatweb", "netexec", "curl", "jq"];
   const current = splitModel(config.model, config);
-  return print([
+  print([
+    `Purplex ${version()}`,
     `Node ${process.version}`,
     `Модель: ${config.model}`,
     `Адрес: ${current.config.baseUrl}`,
     ...Object.entries(config.providers).map(([n, p]) => `Ключ ${n}: ${p.apiKeyCommand ? "берётся из команды" : !p.apiKeyEnv ? "не нужен" : process.env[p.apiKeyEnv] ? `есть (${p.apiKeyEnv})` : `нет, задай ${p.apiKeyEnv}`}`),
-    `Режим «Экран»: ${screenProblem() ?? "готов"}`,
     `Установлены: ${tools.filter(has).join(", ") || "ничего из списка"}`,
     `Не найдены: ${tools.filter((t) => !has(t)).join(", ") || "нет"}`,
   ].join("\n"));
+  const line = (ok: boolean, name: string, detail: string) => (print(`${ok ? "✓" : "✗"} ${name}: ${detail}`), ok);
+
+  print("\nМодель");
+  const answer = async (spec: string, content: string, image?: string) => {
+    const { provider, model, config: p } = splitModel(spec, config);
+    const key = await resolveKey(provider, p);
+    return (await complete({ provider, model, config: p, key, tools: [], signal: AbortSignal.timeout(60_000), messages: [{ role: "user", content, ...(image ? { image } : {}) }] })).message.content ?? "";
+  };
+  let good = await answer(config.model, "Ответь одним словом: да").then(() => line(true, config.model, "отвечает"), (e) => line(false, config.model, (e as Error).message));
+
+  print("\nРежим «Экран»");
+  const checks = await checkScreen();
+  for (const c of checks) good = line(c.ok, c.name, c.detail) && good;
+  const eyes = config.screen.model ?? config.model;
+  if (checks.find((c) => c.name === "программы")?.ok) {
+    const file = join(home(), "check.jpg");
+    try {
+      await testImage(file);
+      const text = await answer(eyes, "На картинке один красный круг. Напиши координаты его центра: x,y. Только два числа.", file);
+      const coords = readCoords(text);
+      if (!coords) good = line(false, `${eyes} и картинки`, `модель ответила, но круг не нашла: «${text.trim().slice(0, 100)}». Щелчки будут неточными, выбери другую модель в screen.model`);
+      else if (coords !== config.screen.coords) good = line(false, `${eyes} и картинки`, `видит, но считает координаты иначе. Выполни purplex init и задай в ${join(home(), "config.json")}: "screen": { "coords": "${coords}" }`);
+      else line(true, `${eyes} и картинки`, "видит и попадает");
+    } catch (e) {
+      good = line(false, `${eyes} и картинки`, (e as Error).message);
+    } finally {
+      rmSync(file, { force: true });
+    }
+  }
+  print(good ? "\nВсё готово" : "\nИсправь пункты с ✗ и запусти purplex doctor ещё раз");
+  return good ? 0 : 1;
 }
 
 async function agent(store: InstanceType<typeof Store>, config: Config, cmd: string | undefined, args: string[]): Promise<number> {

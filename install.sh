@@ -57,9 +57,9 @@ main() {
   $sudo ln -sfn "$ROOT/purplex" /usr/local/bin/purplex
 
   # Для режима «Экран». Без этих программ всё остальное работает.
-  if command -v apt-get >/dev/null && ! { command -v xdotool && command -v xinput && { command -v magick || command -v convert; }; } >/dev/null; then
-    say "Ставлю программы для режима «Экран»: xdotool xinput imagemagick"
-    { $sudo apt-get update -qq && $sudo apt-get install -y -qq xdotool xinput imagemagick; } >/dev/null 2>&1 || say "Не получилось. Позже: sudo apt install xdotool xinput imagemagick"
+  if command -v apt-get >/dev/null && ! { command -v xdotool && command -v xinput && command -v python3 && { command -v magick || command -v convert; }; } >/dev/null; then
+    say "Ставлю программы для режима «Экран»: xdotool xinput python3 imagemagick"
+    { $sudo apt-get update -qq && $sudo apt-get install -y -qq xdotool xinput python3 imagemagick; } >/dev/null 2>&1 || say "Не получилось. Позже: sudo apt install xdotool xinput python3 imagemagick"
   fi
 
   say "Готово: Purplex $(/usr/local/bin/purplex --version)"

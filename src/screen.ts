@@ -15,13 +15,71 @@ export function checkMode(v: string): Mode {
 
 const has = (p: string) => (process.env.PATH ?? "").split(delimiter).some((d) => d && existsSync(join(d, p)));
 
-/** Почему экраном нельзя управлять прямо сейчас. null, если всё готово. */
-export function screenProblem(env = process.env, installed = has): string | null {
-  if (process.platform !== "linux") return "Режим «Экран» работает только в Linux";
-  if (env.WAYLAND_DISPLAY || env.XDG_SESSION_TYPE === "wayland") return "Это сеанс Wayland, он не даёт программам управлять чужими окнами. Выйди из системы и на экране входа выбери сеанс Xfce или другой с X11 (Xorg)";
-  if (!env.DISPLAY) return "Не вижу графического экрана. Запусти Purplex в терминале на рабочем столе. Если подключаешься по SSH, сначала выполни export DISPLAY=:0";
-  const need = [["xdotool", "xdotool"], ["xinput", "xinput"], ["convert", "imagemagick"]].filter(([bin]) => !installed(bin!) && !(bin === "convert" && installed("magick"))).map(([, pkg]) => pkg);
-  return need.length ? `Не хватает программ. Поставь: sudo apt install -y ${need.join(" ")}` : null;
+export interface Check {
+  name: string;
+  ok: boolean;
+  /** Что именно не так и что сделать. */
+  detail: string;
+}
+
+type Run = (cmd: string, args: string[]) => Promise<{ code: number | null; output: string }>;
+const plain: Run = (cmd, args) => runProcess(cmd, args, { cwd: "/", env: { ...process.env, LC_ALL: "C.UTF-8" }, signal: new AbortController().signal, seconds: 10 });
+
+/** Проверяет по порядку всё, что нужно режиму «Экран», и останавливается на первой проблеме. */
+export async function checkScreen(o: { env?: NodeJS.ProcessEnv; installed?: (p: string) => boolean; run?: Run; root?: boolean } = {}): Promise<Check[]> {
+  const { env = process.env, installed = has, run = plain, root = process.getuid?.() === 0 } = o;
+  const out: Check[] = [];
+  const step = (name: string, problem: string | null, detail = "") => (out.push({ name, ok: !problem, detail: problem ?? detail }), !problem);
+  const wsl = !!env.WSL_DISTRO_NAME;
+  const kex = "В Kali под Windows (WSL) нужен рабочий стол Win-KeX: sudo apt install -y kali-win-kex, затем kex --win, и запусти Purplex в терминале внутри его окна";
+
+  if (!step("система", process.platform === "linux" ? null : "режим «Экран» работает только в Linux", "Linux")) return out;
+  if (!step("экран", env.DISPLAY ? null : wsl ? kex : env.WAYLAND_DISPLAY ? WAYLAND : "не вижу графического экрана. Запусти Purplex в терминале на рабочем столе. Если подключаешься по SSH, сначала выполни: export DISPLAY=:0", `DISPLAY=${env.DISPLAY}`)) return out;
+  const need = [["xdotool", "xdotool"], ["xinput", "xinput"], ["python3", "python3"], ["convert", "imagemagick"]].filter(([bin]) => !installed(bin!) && !(bin === "convert" && installed("magick"))).map(([, pkg]) => pkg);
+  if (!step("программы", need.length ? `не хватает: ${need.join(", ")}. Поставь: sudo apt update && sudo apt install -y ${need.join(" ")}` : null, "xdotool, xinput, python3, imagemagick")) return out;
+  const size = await run("xdotool", ["getdisplaygeometry"]);
+  const denied = root
+    ? "нет доступа к экрану, потому что Purplex запущен от root. Выйди из root и запусти его обычным пользователем, без sudo"
+    : `нет доступа к экрану ${env.DISPLAY}. Запусти Purplex от того пользователя, который вошёл на рабочий стол. По SSH ещё нужно: export XAUTHORITY=~/.Xauthority`;
+  if (!step("доступ к экрану", size.code === 0 ? null : `${denied}. Ответ системы: ${size.output.trim().split("\n")[0]}`, size.output.trim().replace(" ", "x"))) return out;
+  // Переменная WAYLAND_DISPLAY обманывает внутри Win-KeX, поэтому спрашиваем сам сервер.
+  const devices = await run("xinput", ["list"]);
+  if (!step("тип сеанса", /xwayland/i.test(devices.output) ? (wsl ? kex : WAYLAND) : null, "X11")) return out;
+  const esc = await run("python3", ["-I", "-c", ESC_WATCH, "check"]);
+  if (!step("остановка по Esc", esc.output.includes("ready") ? null : `не работает: ${esc.output.trim().split("\n").at(-1)}`, "работает")) return out;
+  const file = join(home(), "check.jpg");
+  mkdirSync(home(), { recursive: true, mode: 0o700 });
+  const shot = await run(installed("magick") ? "magick" : "convert", ["x:root", "-resize", "64x64", file]);
+  const made = shot.code === 0 && existsSync(file);
+  rmSync(file, { force: true });
+  step("снимок экрана", made ? null : `не получился: ${shot.output.trim().slice(0, 300)}`, "работает");
+  return out;
+}
+
+const WAYLAND = "это сеанс Wayland, он не даёт программам управлять чужими окнами. Выйди из системы и на экране входа выбери сеанс Xfce или другой с X11 (Xorg)";
+
+/** Первая проблема или null, если всё готово. */
+export async function screenProblem(): Promise<string | null> {
+  const bad = (await checkScreen()).find((c) => !c.ok);
+  return bad ? `Режим «Экран» не включился: ${bad.detail}` : null;
+}
+
+/** Картинка с красным кругом: по ответу видно, принимает ли модель снимки и как считает координаты. */
+export const TARGET = { w: 1280, h: 800, x: 960, y: 200 };
+
+export async function testImage(path: string): Promise<void> {
+  const { w, h, x, y } = TARGET;
+  const r = await plain(has("magick") ? "magick" : "convert", ["-size", `${w}x${h}`, "xc:white", "-fill", "red", "-draw", `circle ${x},${y} ${x + 40},${y}`, "-quality", "85", path]);
+  if (r.code !== 0) throw new Error(`Не удалось сделать пробную картинку: ${r.output.trim()}`);
+}
+
+/** Как модель поняла место круга. null, если не попала ни так, ни так. */
+export function readCoords(answer: string): ScreenConfig["coords"] | null {
+  const m = /(-?\d+(?:\.\d+)?)\D+?(-?\d+(?:\.\d+)?)/.exec(answer.replace(/[xy]\d/gi, ""));
+  if (!m) return null;
+  const near = (x: number, y: number) => Math.abs(+m[1]! - x) <= 50 && Math.abs(+m[2]! - y) <= 50;
+  if (near(TARGET.x, TARGET.y)) return "pixels";
+  return near((TARGET.x * 1000) / TARGET.w, (TARGET.y * 1000) / TARGET.h) ? "1000" : null;
 }
 
 const KEYS: Record<string, string> = {
@@ -40,8 +98,34 @@ export function keyName(combo: string): string {
   return out.join("+");
 }
 
-/** Код клавиши Esc в событиях xinput. */
-const ESC = /^\s*detail: 9\s*$/;
+/**
+ * Опрашивает состояние клавиши Esc. Подписка на события (xinput test-xi2) не годится: X-сервер
+ * отдаёт её только одной программе и отвечает BadAccess, если рабочий стол занял её раньше.
+ * Завершается сам, когда закрывается stdin, то есть вместе с Purplex.
+ */
+const ESC_WATCH = `
+import ctypes, select, sys
+X = ctypes.CDLL("libX11.so.6")
+X.XOpenDisplay.restype = ctypes.c_void_p
+X.XOpenDisplay.argtypes = [ctypes.c_char_p]
+X.XKeysymToKeycode.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+X.XKeysymToKeycode.restype = ctypes.c_ubyte
+X.XQueryKeymap.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
+d = X.XOpenDisplay(None)
+if not d: sys.exit("нет доступа к экрану")
+code = X.XKeysymToKeycode(d, 0xff1b)
+if not code: sys.exit("на клавиатуре нет клавиши Esc")
+keys = ctypes.create_string_buffer(32)
+print("ready", flush=True)
+if len(sys.argv) > 1: sys.exit()
+was = True
+while not select.select([sys.stdin], [], [], 0.03)[0]:
+    X.XQueryKeymap(d, keys)
+    now = bool(keys.raw[code // 8] >> (code % 8) & 1)
+    if now and not was: print("esc", flush=True)
+    was = now
+`;
+const RESTARTS = 3;
 const KEEP = 50;
 
 export class Screen {
@@ -69,23 +153,42 @@ export class Screen {
     // Задачу только что отправили из окна Purplex, поэтому активно именно оно.
     this.own = await this.x("getactivewindow").catch(() => "");
     let closed = false;
-    const p: ChildProcess = spawn("xinput", ["test-xi2", "--root"], { stdio: ["ignore", "pipe", "ignore"] });
-    let press = false;
-    let buf = "";
-    p.stdout!.setEncoding("utf8").on("data", (s: string) => {
-      const rows = (buf + s).split("\n");
-      buf = rows.pop()!;
-      for (const row of rows) {
-        if (row.startsWith("EVENT")) press = row.includes("(RawKeyPress)");
-        else if (press && ESC.test(row) && Date.now() > this.quiet) onStop();
-      }
+    let child: ChildProcess;
+    let failed = 0;
+    /** Ждёт, пока слежение действительно начнётся. */
+    const start = () => new Promise<void>((ready, fail) => {
+      const p = (child = spawn("python3", ["-I", "-c", ESC_WATCH], { stdio: ["pipe", "pipe", "pipe"] }));
+      let err = "";
+      let up = false;
+      p.stdin!.on("error", () => {});
+      p.stderr!.setEncoding("utf8").on("data", (s: string) => (err = (err + s).slice(-500)));
+      p.stdout!.setEncoding("utf8").on("data", (s: string) => {
+        if (s.includes("ready")) (up = true), ready();
+        if (s.includes("esc") && !closed && Date.now() > this.quiet) onStop();
+      });
+      const gone = (why: string) => {
+        if (closed) return;
+        if (!up) return fail(new Error(why));
+        // Сбой посреди работы: поднимаем слежение заново, а если не вышло, останавливаем работу.
+        const again = () => {
+          if (closed) return;
+          if (++failed > RESTARTS) return (closed = true), onLost(why);
+          start().catch((e) => ((why = (e as Error).message), setTimeout(again, 200)));
+        };
+        again();
+      };
+      p.on("error", (e) => gone(e.message));
+      p.on("exit", (code) => gone(err.trim().split("\n").at(-1) || `python3 завершился с кодом ${code}`));
     });
-    const lost = (why: string) => closed || ((closed = true), onLost(why));
-    p.on("error", (e) => lost(e.message));
-    p.on("exit", () => lost("xinput завершился"));
+    try {
+      await start();
+    } catch (e) {
+      closed = true;
+      throw new Error(`Не могу следить за клавишей Esc (${(e as Error).message}), а без неё работу не остановить из другого окна. Режим «Экран» не запущен. Проверка: purplex doctor`);
+    }
     return () => {
       closed = true;
-      p.kill();
+      child.kill();
     };
   }
 
