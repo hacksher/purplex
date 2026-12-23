@@ -95,7 +95,7 @@ export function toWire(m: Message, self: string, field: ReasoningField): Record<
 }
 
 /** Старые снимки экрана заменяются текстом: они дорогие и уже не соответствуют экрану. */
-const IMAGES = 2;
+const IMAGES = 3;
 
 export function wireMessages(messages: Message[], self: string, field: ReasoningField): Record<string, unknown>[] {
   const fresh = new Set(messages.filter((m) => m.image).slice(-IMAGES));

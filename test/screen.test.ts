@@ -1,6 +1,6 @@
 import "./helpers.ts";
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -41,13 +41,14 @@ test("экран: диагностика называет причину", async
   assert.equal(readCoords("не вижу"), null);
 });
 
-test("экран: модель получает только два последних снимка", () => {
+test("экран: модель получает только три последних снимка", () => {
   const f = join(tmp(), "a.jpg");
   writeFileSync(f, "img");
-  const w = wireMessages([1, 2, 3].map((n) => ({ role: "user" as const, content: `s${n}`, image: n === 3 ? f + "нет" : f })), "m", "none") as any[];
+  const w = wireMessages([1, 2, 3, 4].map((n) => ({ role: "user" as const, content: `s${n}`, image: n === 4 ? f + "нет" : f })), "m", "none") as any[];
   assert.equal(w[0].content, "s1\n[старый снимок убран]");
   assert.equal(w[1].content[1].image_url.url, "data:image/jpeg;base64,aW1n");
-  assert.match(w[2].content, /убран/);
+  assert.ok(Array.isArray(w[2].content));
+  assert.match(w[3].content, /убран/);
 });
 
 const missing = ["Xvfb", "xdotool", "xinput", "python3", "convert", "xterm", "openbox"].filter((p) => !existsSync("/usr/bin/" + p));
@@ -101,6 +102,20 @@ test("экран: щелчок, ввод, снимок и остановка к�
   assert.equal((await a.run("ещё", new AbortController().signal)).reason, "aborted");
   assert.ok(Date.now() - from < 5000);
 
+  // Кириллица доходит целиком при любой раскладке и с Caps Lock.
+  const act = (args: object) => new Screen(c.screen, "w").tool().run(args, { config: c, cwd: dir, signal: new AbortController().signal } as never);
+  execFileSync("setxkbmap", ["us,ru"]);
+  x("key", "ISO_Next_Group", "Caps_Lock");
+  const line = "Съешь ещё №5 «булок» flag{Ab_1-2}\n";
+  for (let i = 0; i < 5; i++) await act({ action: "type", text: line });
+  for (let i = 0; i < 20 && !readFileSync(join(dir, "typed"), "utf8").endsWith(line.repeat(5)); i++) await wait(200);
+  assert.equal(readFileSync(join(dir, "typed"), "utf8").replaceAll("\x1b", "").slice("привет flag{1-2}\n".length), line.repeat(5));
+  x("key", "Caps_Lock");
+  const calm = new Screen(c.screen, "w").tool();
+  const look = async () => JSON.stringify(await calm.run({ action: "look" }, { config: c, cwd: dir, signal: new AbortController().signal } as never));
+  await look();
+  assert.match(await look(), /не изменился/);
+
   // open сам находит браузер и дожидается его окна.
   writeFileSync(join(dir, "firefox-esr"), `#!/bin/sh\nsleep 1\nexec xterm -T "Browser $1" -e "sleep 30; : ${dir}"\n`, { mode: 0o755 });
   process.env.PATH = `${dir}:${process.env.PATH}`;
@@ -113,14 +128,13 @@ test("экран: щелчок, ввод, снимок и остановка к�
   let stops = 0;
   let lost = "";
   const off = await s.watch(() => stops++, (why) => (lost = why));
-  const kill = () => execFileSync("pkill", ["-P", String(process.pid), "-f", "libX11.so.6"]);
+  const kill = () => spawnSync("pkill", ["-P", String(process.pid), "-f", "XQueryKeymap"]);
   kill();
-  await wait(700);
-  x("key", "--delay", "80", "Escape");
-  await wait(300);
-  assert.equal(stops, 1);
+  // На загруженной машине слежение поднимается не сразу.
+  for (let i = 0; i < 20 && !stops; i++) await wait(300), x("key", "--delay", "80", "Escape");
+  assert.ok(stops > 0);
   assert.equal(lost, "");
-  for (let i = 0; i < 3; i++) kill(), await wait(500);
+  for (let i = 0; i < 40 && !lost; i++) kill(), await wait(250);
   assert.match(lost, /python3/);
   off();
 

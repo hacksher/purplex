@@ -125,6 +125,81 @@ while not select.select([sys.stdin], [], [], 0.008)[0]:
     if now and not was: print("esc", flush=True)
     was = now
 `;
+/**
+ * Печатает текст. xdotool type на каждую букву не из текущей раскладки на миг переназначает клавишу,
+ * и программа не успевает её прочитать: кириллица теряет буквы. Здесь буквы назначаются на свободные
+ * клавиши заранее, все сразу, и остаются там. Раскладка и Caps Lock на ввод не влияют.
+ */
+const TYPE_TEXT = String.raw`
+import ctypes, sys, time
+from ctypes import byref, c_char_p, c_int, c_ubyte, c_uint, c_ulong, c_void_p
+X = ctypes.CDLL("libX11.so.6")
+T = ctypes.CDLL("libXtst.so.6")
+X.XOpenDisplay.restype = c_void_p
+X.XOpenDisplay.argtypes = [c_char_p]
+X.XGetKeyboardMapping.restype = ctypes.POINTER(c_ulong)
+X.XGetKeyboardMapping.argtypes = [c_void_p, c_ubyte, c_int, ctypes.POINTER(c_int)]
+X.XDisplayKeycodes.argtypes = [c_void_p, ctypes.POINTER(c_int), ctypes.POINTER(c_int)]
+X.XChangeKeyboardMapping.argtypes = [c_void_p, c_int, c_int, ctypes.POINTER(c_ulong), c_int]
+X.XSync.argtypes = [c_void_p, c_int]
+X.XkbGetState.argtypes = [c_void_p, c_uint, c_void_p]
+X.XkbLockGroup.argtypes = [c_void_p, c_uint, c_uint]
+X.XkbLockModifiers.argtypes = [c_void_p, c_uint, c_uint, c_uint]
+T.XTestFakeKeyEvent.argtypes = [c_void_p, c_uint, c_int, c_ulong]
+d = X.XOpenDisplay(None)
+if not d: sys.exit("нет доступа к экрану")
+CORE = 0x100
+lo, hi = c_int(), c_int()
+X.XDisplayKeycodes(d, byref(lo), byref(hi))
+per = c_int()
+raw = X.XGetKeyboardMapping(d, lo.value, hi.value - lo.value + 1, byref(per))
+rows = {lo.value + i: [raw[i * per.value + j] for j in range(per.value)] for i in range(hi.value - lo.value + 1)}
+def sym(ch):
+    o = ord(ch)
+    if ch == "\n": return 0xff0d
+    if ch == "\t": return 0xff09
+    return o if 0x20 <= o < 0x7f or 0xa0 <= o < 0x100 else 0x1000000 + o
+where, free, ours = {}, [], []
+for code, r in rows.items():
+    if not any(r): free.append(code)
+    elif per.value > 1 and r[0] == r[1] and (r[0] >= 0x1000000 or 0x20 < r[0] < 0x100): ours.append(code)
+    for shift in (0, 1):
+        if shift < per.value and r[shift]: where.setdefault(r[shift], (code, shift))
+text = sys.argv[1]
+need = [s for s in dict.fromkeys(map(sym, text)) if s not in where]
+used = {where[sym(c)][0] for c in text if sym(c) in where}
+if len(need) > len(free):
+    # Свободные клавиши кончились: занимаем свои прежние, когда программы их уже прочитали.
+    time.sleep(1)
+    free += [c for c in ours if c not in used]
+if len(need) > len(free): sys.exit("не хватает свободных клавиш для этого текста")
+for s, code in zip(need, free):
+    X.XChangeKeyboardMapping(d, code, 2, (c_ulong * 2)(s, s), 1)
+    where[s] = (code, 0)
+X.XSync(d, 0)
+if need: time.sleep(0.2)
+state = (c_ubyte * 32)()
+X.XkbGetState(d, CORE, state)
+group, locked = state[1], state[9]
+# Печатаем в первой раскладке и без Caps Lock, потом возвращаем как было.
+X.XkbLockGroup(d, CORE, 0)
+X.XkbLockModifiers(d, CORE, 2, 0)
+shift = next((c for c, r in rows.items() if r[0] == 0xffe1), 0)
+def key(code, down):
+    T.XTestFakeKeyEvent(d, code, down, 0)
+    X.XSync(d, 0)
+for ch in text:
+    code, up = where[sym(ch)]
+    if up: key(shift, 1)
+    key(code, 1)
+    time.sleep(0.004)
+    key(code, 0)
+    if up: key(shift, 0)
+    time.sleep(0.008)
+X.XkbLockGroup(d, CORE, group)
+X.XkbLockModifiers(d, CORE, 2, locked & 2)
+X.XSync(d, 0)
+`;
 const RESTARTS = 3;
 const KEEP = 50;
 const BROWSERS = ["firefox-esr", "firefox", "chromium", "google-chrome", "xdg-open"];
@@ -136,6 +211,8 @@ export class Screen {
   private own = "";
   /** До этого времени Esc считается нашим собственным нажатием. */
   private quiet = 0;
+  /** Отпечаток прошлого снимка, без указателя. */
+  private seen = "";
 
   constructor(conf: ScreenConfig, session: string) {
     this.conf = conf;
@@ -147,6 +224,11 @@ export class Screen {
     const r = await runProcess("xdotool", args, { cwd: "/", env: { ...process.env, LC_ALL: "C.UTF-8" }, signal: new AbortController().signal, seconds: 20 });
     if (r.code !== 0) throw new Error(`xdotool: ${r.output.trim() || `код ${r.code}`}`);
     return r.output.trim();
+  }
+
+  private async python(code: string, ...args: string[]): Promise<void> {
+    const r = await runProcess("python3", ["-I", "-c", code, ...args], { cwd: "/", env: { ...process.env, LC_ALL: "C.UTF-8" }, signal: new AbortController().signal, seconds: 30 });
+    if (r.code !== 0) throw new Error(`Ввод текста: ${r.output.trim().split("\n").at(-1) || `код ${r.code}`}`);
   }
 
   /** Запускает слежение за Esc на время одной задачи. Возвращает функцию остановки. */
@@ -256,20 +338,27 @@ export class Screen {
     const py = Math.round((Number(pos.Y) * s.h) / s.H);
     const args = ["x:root", "+repage"];
     if (crop) args.push("-crop", `${crop[2]}x${crop[3]}+${crop[0]}+${crop[1]}`, "+repage", "-resize", `${s.w}x${s.h}`);
-    else args.push("-resize", `${s.w}x${s.h}!`, "-fill", "none", "-stroke", "magenta", "-strokewidth", "2", "-draw", `circle ${px},${py} ${px + 9},${py}`);
+    else args.push("-resize", `${s.w}x${s.h}!`, "-format", "%#", "-write", "info:-", "-fill", "none", "-stroke", "magenta", "-strokewidth", "2", "-draw", `circle ${px},${py} ${px + 9},${py}`);
     const r = await runProcess(has("magick") ? "magick" : "convert", [...args, "-quality", "85", path], { cwd: "/", env: process.env, signal: new AbortController().signal, seconds: 30 });
     if (r.code !== 0 || !existsSync(path)) throw new Error(`Не удалось снять экран: ${r.output.trim().slice(0, 500)}`);
+    let same = "";
+    if (!crop) {
+      const hash = r.output.trim();
+      if (hash && hash === this.seen) same = " Экран не изменился с прошлого снимка.";
+      this.seen = hash;
+    }
     const unit = this.conf.coords === "1000" ? "координаты от 0 до 1000 по каждой оси" : `координаты в точках снимка ${s.w}x${s.h}`;
     const at = this.conf.coords === "1000" ? `${Math.round((px * 1000) / s.w)},${Math.round((py * 1000) / s.h)}` : `${px},${py}`;
-    return { path, note: crop ? "Увеличенный фрагмент. Для щелчков бери координаты с полного снимка" : `Экран: ${unit}. Указатель: ${at}, обведён розовым.${await this.active()}` };
+    return { path, note: crop ? "Увеличенный фрагмент. Для щелчков бери координаты с полного снимка" : `Экран: ${unit}. Указатель: ${at}, обведён розовым.${await this.active()}${same}` };
   }
 
   prompt(): string {
     return `Режим «Экран»: кроме команд, ты видишь рабочий стол владельца и управляешь мышью и клавиатурой через инструмент screen.
 - Начни со снимка: action look. После каждого действия придёт новый снимок, сверяйся с ним, прежде чем продолжать.
+- Видны только три последних снимка. Всё нужное для ответа, особенно флаги и коды, сразу записывай словами в своё сообщение, чтобы не возвращаться.
 - Мелкий текст рассматривай через action zoom, а не угадывай.
 - Что быстрее сделать командой, делай командой. Экран нужен для браузера и программ с окнами.
-- Сайт открывай действием open, оно само запустит браузер и дождётся окна. Другие программы с окнами: setsid программа >/dev/null 2>&1 &
+- Сайт и любой новый адрес открывай действием open, оно само запустит браузер и дождётся окна. Другие программы с окнами: setsid программа >/dev/null 2>&1 &
 - Если задачу можно решить на самой странице, решай там. Исходный код, ctrl+u, смотри, только когда без него не понять, что делать. Если страница мелкая, сначала увеличь её: ctrl+plus.
 - Ползунки точнее двигать клавишами: щёлкни по ползунку, затем Left и Right.
 - Окно Purplex не трогай и ничего в него не вводи.
@@ -288,7 +377,7 @@ export class Screen {
         width: { type: "number" }, height: { type: "number" },
         button: { type: "string", enum: ["left", "middle", "right"] },
         count: { type: "integer", description: "Щелчков подряд, 2 для двойного" },
-        text: str("Текст для type или адрес для open"),
+        text: str("Текст для type, \\n в конце нажмёт Enter, или адрес для open"),
         keys: str("Для key: сочетания через пробел, например ctrl+l или Tab Tab Return"),
         direction: { type: "string", enum: ["up", "down", "left", "right"] },
         amount: { type: "integer", description: "Щелчков колеса, по умолчанию 5" },
@@ -337,9 +426,9 @@ export class Screen {
             await this.typing();
             const all = [...(a.text as string)];
             // Частями, чтобы Esc останавливал и длинный ввод.
-            for (let i = 0; i < all.length; i += 20) {
+            for (let i = 0; i < all.length; i += 40) {
               ctx.signal.throwIfAborted();
-              await this.x("type", "--delay", "12", "--", all.slice(i, i + 20).join(""));
+              await this.python(TYPE_TEXT, all.slice(i, i + 40).join(""));
             }
             break;
           }
