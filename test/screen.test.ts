@@ -135,6 +135,11 @@ test("экран: щелчок, ввод, снимок и остановка к�
   await assert.rejects(grab("mousepad x >/dev/null 2>&1 & sleep 1"), /в фоне/);
   assert.equal(await grab("echo 'a&b' 2>&1 && echo c"), "a&b\nc");
 
+  // В новом окне терминала функции ещё нет.
+  kids.push(spawn("xterm", ["-geometry", "90x26+40+40", "-e", "env PS1='$ ' sh"], { stdio: "ignore" }));
+  await wait(1200);
+  assert.equal(await grab("echo новое окно"), "новое окно");
+
   // open сам находит браузер и дожидается его окна.
   writeFileSync(join(dir, "firefox-esr"), `#!/bin/sh\nsleep 1\nexec xterm -T "Browser $1" -e "sleep 30; : ${dir}"\n`, { mode: 0o755 });
   process.env.PATH = `${dir}:${process.env.PATH}`;
