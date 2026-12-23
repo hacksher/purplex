@@ -7,7 +7,7 @@ import { test } from "node:test";
 import { setTimeout as wait } from "node:timers/promises";
 import { Agent, buildTools } from "../src/agent.ts";
 import { wireMessages } from "../src/llm.ts";
-import { checkScreen, keyName, readCoords, Screen } from "../src/screen.ts";
+import { checkScreen, keyList, keyName, readCoords, Screen } from "../src/screen.ts";
 import { Store } from "../src/store.ts";
 import { call, config, FakeUi, mock, say, tmp } from "./helpers.ts";
 
@@ -20,6 +20,9 @@ test("экран: клавиши и подсказки, когда режим н
   assert.equal(keyName("ctrl++"), "ctrl+plus");
   assert.equal(keyName("ctrl+-"), "ctrl+minus");
   assert.throws(() => keyName("a;b"));
+  assert.deepEqual(keyList("ctrl shift s"), ["ctrl+shift+s"]);
+  assert.deepEqual(keyList("ctrl + a Delete"), ["ctrl+a", "Delete"]);
+  assert.deepEqual(keyList("ctrl++ shift+Tab Tab ctrl"), ["ctrl+plus", "shift+Tab", "Tab", "ctrl"]);
 });
 
 test("экран: диагностика называет причину", async () => {
@@ -111,6 +114,10 @@ test("экран: щелчок, ввод, снимок и остановка к�
   for (let i = 0; i < 20 && !readFileSync(join(dir, "typed"), "utf8").endsWith(line.repeat(5)); i++) await wait(200);
   assert.equal(readFileSync(join(dir, "typed"), "utf8").replaceAll("\x1b", "").slice("привет flag{1-2}\n".length), line.repeat(5));
   x("key", "Caps_Lock");
+  // read возвращает строку терминала буква в букву, а с пустого места не отдаёт прошлое выделение.
+  assert.match(String(await act({ action: "read", x: 660, y: 280 })), /Текст в этой точке: .*flag\{(1-2|Ab_1-2)\}/);
+  x("mousemove", "20", "880");
+  assert.match(String(await act({ action: "read", x: 10, y: 700 })), /не выделился/);
   const calm = new Screen(c.screen, "w").tool();
   const look = async () => JSON.stringify(await calm.run({ action: "look" }, { config: c, cwd: dir, signal: new AbortController().signal } as never));
   await look();
