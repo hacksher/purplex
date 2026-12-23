@@ -14,6 +14,8 @@ const { Store } = await import("./store.ts");
 const { Agent, buildTools, profileText } = await import("./agent.ts");
 const { banner, clean, FIRST_RUN, Terminal } = await import("./ui.ts");
 const { report, normalizeTargets } = await import("./security.ts");
+const { setupCtf } = await import("./ctf.ts");
+const { stopSessions } = await import("./live.ts");
 const { validTarget } = await import("./scope.ts");
 const { checkMode, checkScreen, MODES, readCoords, testImage } = await import("./screen.ts");
 type Session = import("./store.ts").Session;
@@ -27,6 +29,7 @@ const HELP = `Purplex, агентный харнесс для терминала
   purplex sessions                 список сессий
   purplex init                     создать файл настроек
   purplex doctor                   проверить ключи, программы, экран и ответ модели
+  purplex setup-ctf [--full]       поставить программы для CTF, --full вместе с большими
   purplex models [провайдер]       список моделей провайдера
 
   purplex engagement new ИМЯ [--authorization "основание"] [--target УЗЕЛ ...]
@@ -64,6 +67,7 @@ const { values: opt, positionals } = parseArgs({
     version: { type: "boolean", short: "v" },
     plain: { type: "boolean" },
     screen: { type: "boolean" },
+    full: { type: "boolean" },
     authorization: { type: "string" },
     target: { type: "string", multiple: true },
     exclude: { type: "string", multiple: true },
@@ -72,7 +76,8 @@ const { values: opt, positionals } = parseArgs({
   },
 });
 
-main().then((code) => (process.exitCode = code), (e) => {
+main().then((code) => (stopSessions(), (process.exitCode = code)), (e) => {
+  stopSessions();
   process.stderr.write(`Ошибка: ${clean((e as Error).message)}\n`);
   process.exitCode = 1;
 });
@@ -97,6 +102,7 @@ async function main(): Promise<number> {
     return print((await listModels(name, p, await resolveKey(name, p))).map((m) => `${name}:${m}`).join("\n"));
   }
   if (cmd === "doctor") return doctor(config);
+  if (cmd === "setup-ctf") return setupCtf(!!opt.full, print);
 
   const store = new Store();
   try {

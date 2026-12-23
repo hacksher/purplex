@@ -94,6 +94,15 @@ export function toWire(m: Message, self: string, field: ReasoningField): Record<
   return out;
 }
 
+/** Тип по первым байтам. null означает, что модели такой файл не отправить. */
+export function imageType(b: Uint8Array): string | null {
+  const h = Buffer.from(b.subarray(0, 12)).toString("latin1");
+  if (h.startsWith("\xff\xd8\xff")) return "image/jpeg";
+  if (h.startsWith("\x89PNG")) return "image/png";
+  if (h.startsWith("GIF8")) return "image/gif";
+  return h.startsWith("RIFF") && h.slice(8) === "WEBP" ? "image/webp" : null;
+}
+
 /** Старые снимки экрана заменяются текстом: они дорогие и уже не соответствуют экрану. */
 const IMAGES = 3;
 
@@ -107,7 +116,7 @@ export function wireMessages(messages: Message[], self: string, field: Reasoning
       try {
         data = readFileSync(m.image).toString("base64");
       } catch {}
-    out.content = data === null ? `${m.content}\n[старый снимок убран]` : [{ type: "text", text: m.content ?? "" }, { type: "image_url", image_url: { url: `data:image/jpeg;base64,${data}` } }];
+    out.content = data === null ? `${m.content}\n[картинка убрана, чтобы не занимать место. Нужна снова: открой ещё раз]` : [{ type: "text", text: m.content ?? "" }, { type: "image_url", image_url: { url: `data:${imageType(Buffer.from(data.slice(0, 24), "base64")) ?? "image/jpeg"};base64,${data}` } }];
     return out;
   });
 }
