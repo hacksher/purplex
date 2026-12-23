@@ -88,3 +88,16 @@ test("кадр всегда ровно по размеру терминала", 
   t.key({ name: "enter" });
   assert.equal(await answer, "always");
 });
+
+test("ошибка внутри интерфейса не завершает программу", async () => {
+  const store = new Store(":memory:");
+  const session = store.createSession({ cwd: "/", model: "mock:m", profile: "general", engagement: "default" } as any);
+  const ui = new Tui({ config: config("http://127.0.0.1:9/v1"), store, session, version: "0", hello: "" }) as any;
+  await ui.open(session);
+  ui.fault(new Error("проверка"));
+  assert.ok(ui.render(100, 30).lines.map(text).join("\n").includes("Ошибка Purplex: проверка"));
+  let left = false;
+  ui.finish = () => (left = true);
+  ui.fault(Object.assign(new Error("write EIO"), { code: "EIO" }));
+  assert.ok(left);
+});

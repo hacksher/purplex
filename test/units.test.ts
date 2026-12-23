@@ -23,9 +23,9 @@ test("адаптер: повтор при 429, ошибка 401 сразу, об
   const b = await mock(t, [(r) => r.writeHead(401).end('{"error":{"message":"bad key"}}')]);
   await assert.rejects(ask(b.url), /401: bad key/);
   assert.equal(b.requests.length, 1);
-  const c = await mock(t, [(r) => r.writeHead(200).end('data: {"choices":[{"delta":{"content":"пол"}}]}\n\n')]);
-  await assert.rejects(ask(c.url), /оборвал/);
-  assert.equal(c.requests.length, 1);
+  const c = await mock(t, [(r) => r.writeHead(200).end('data: {"choices":[{"delta":{"content":"пол"}}]}\n\n'), say("целиком")]);
+  assert.equal((await ask(c.url, (w) => why.push(w))).message.content, "целиком");
+  assert.match(why[1]!, /оборвал/);
 });
 
 test("обрезанные аргументы и пустой ответ не ломают следующий запрос", () => {

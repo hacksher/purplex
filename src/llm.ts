@@ -47,6 +47,9 @@ export class ProviderError extends Error {
   }
 }
 
+/** Поток закрылся раньше, чем ответ закончился. */
+class CutError extends ProviderError {}
+
 export interface Request {
   provider: string;
   model: string;
@@ -101,7 +104,6 @@ export async function complete(req: Request): Promise<Completion> {
   const url = req.config.baseUrl.replace(/\/+$/, "") + "/chat/completions";
 
   for (let attempt = 1; ; attempt++) {
-    let started = false;
     let retryAfter: number | null = null;
     try {
       const res = await fetch(url, {
@@ -123,12 +125,13 @@ export async function complete(req: Request): Promise<Completion> {
         throw new ProviderError(`${req.provider} ответил ${res.status}: ${errorText(await res.text())}`, res.status);
       }
       if (!res.body) throw new ProviderError(`${req.provider} прислал пустой ответ`);
-      return await readStream(res.body, req, self, () => (started = true));
+      return await readStream(res.body, req, self);
     } catch (e) {
       if (req.signal?.aborted) throw e;
       const status = e instanceof ProviderError ? e.status : null;
       const network = !(e instanceof ProviderError);
-      const retry = !started && attempt < MAX_TRIES && (network || status === 408 || status === 429 || (status !== null && status >= 500));
+      // Оборванный ответ тоже повторяем: команды из него ещё не запускались.
+      const retry = attempt < MAX_TRIES && (network || (e instanceof CutError) || status === 408 || status === 429 || (status !== null && status >= 500));
       if (!retry) {
         if (!network) throw e;
         throw new ProviderError(`Нет связи с ${req.provider}: ${reasonOf(e as Error)}`);
@@ -186,7 +189,7 @@ export async function* sse(body: AsyncIterable<Uint8Array>): AsyncGenerator<stri
   if (d) yield d;
 }
 
-async function readStream(body: AsyncIterable<Uint8Array>, req: Request, self: string, onStart: () => void): Promise<Completion> {
+async function readStream(body: AsyncIterable<Uint8Array>, req: Request, self: string): Promise<Completion> {
   let content = "";
   let reasoning = "";
   let refusal = "";
@@ -214,20 +217,17 @@ async function readStream(body: AsyncIterable<Uint8Array>, req: Request, self: s
     if (choice.finish_reason) finish = choice.finish_reason;
     const d = choice.delta ?? {};
     if (d.content) {
-      onStart();
       content += d.content;
       req.onText?.(d.content);
     }
     const r = d.reasoning ?? d.reasoning_content;
     if (typeof r === "string" && r) {
-      onStart();
       reasoning += r;
       req.onReasoning?.(r);
     }
     for (const x of d.reasoning_details ?? []) mergeDetail(details, x);
     if (d.refusal) refusal += d.refusal;
     for (const t of d.tool_calls ?? []) {
-      onStart();
       const i = t.index ?? calls.size;
       const c = calls.get(i) ?? { id: "", type: "function" as const, function: { name: "", arguments: "" } };
       if (t.id) c.id = t.id;
@@ -237,7 +237,7 @@ async function readStream(body: AsyncIterable<Uint8Array>, req: Request, self: s
     }
   }
   // Обрыв нельзя принимать за готовый ответ: аргументы команды могли прийти не полностью.
-  if (!done && !finish) throw new ProviderError(`${req.provider} оборвал ответ на середине`);
+  if (!done && !finish) throw new CutError(`${req.provider} оборвал ответ на середине`);
 
   const tool_calls = [...calls.entries()].sort((a, b) => a[0] - b[0]).map(([i, c]) => ({ ...c, id: c.id || `call_${Date.now()}_${i}` }));
   const message: Message = { role: "assistant", content: content || null, from: self };

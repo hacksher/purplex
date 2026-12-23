@@ -1,10 +1,10 @@
-import { writeFileSync } from "node:fs";
+import { appendFileSync, writeFileSync } from "node:fs";
 import { readdir } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { Agent, buildTools, profileText, type Answer, type Ui } from "./agent.ts";
-import { checkApproval, resolveKey, splitModel, type ApprovalMode, type Config } from "./config.ts";
+import { checkApproval, home, resolveKey, splitModel, type ApprovalMode, type Config } from "./config.ts";
 import { listModels } from "./llm.ts";
 import { isLimited } from "./scope.ts";
 import { report } from "./security.ts";
@@ -108,7 +108,11 @@ export class Tui implements Ui {
     await this.open(this.session);
     const decoder = new StringDecoder("utf8");
     const keys = new Keys((k) => {
-      this.key(k);
+      try {
+        this.key(k);
+      } catch (e) {
+        this.fault(e);
+      }
       this.draw();
     });
     const data = (b: Buffer) => keys.feed(decoder.write(b));
@@ -116,6 +120,9 @@ export class Tui implements Ui {
     const restore = () => this.leave();
     const quit = () => this.exit();
     process.on("exit", restore);
+    // Своя ошибка не должна обрывать долгую работу: пишем её в файл и продолжаем.
+    const fault = (e: unknown) => this.fault(e);
+    process.on("uncaughtException", fault).on("unhandledRejection", fault);
     process.on("SIGTERM", quit).on("SIGHUP", quit);
     process.stdout.on("resize", resize);
     process.stdin.setRawMode(true).on("data", data).resume();
@@ -129,9 +136,22 @@ export class Tui implements Ui {
       this.leave();
       process.stdin.off("data", data).pause();
       process.stdout.off("resize", resize);
+      process.off("uncaughtException", fault).off("unhandledRejection", fault);
       process.off("exit", restore).off("SIGTERM", quit).off("SIGHUP", quit);
     }
     return this.session;
+  }
+
+  private fault(e: unknown) {
+    const err = e instanceof Error ? e : new Error(String(e));
+    const code = (err as NodeJS.ErrnoException).code;
+    // Терминал закрыли: рисовать больше некуда.
+    if (code === "EIO" || code === "EPIPE") return this.exit();
+    const file = join(home(), "error.log");
+    try {
+      appendFileSync(file, `${new Date().toISOString()} ${this.version}\n${err.stack}\n\n`, { mode: 0o600 });
+    } catch {}
+    this.toast = { text: `Ошибка Purplex: ${err.message}. Подробности в ${file}`, bad: true, until: Date.now() + 10_000 };
   }
 
   private leave() {
@@ -140,7 +160,9 @@ export class Tui implements Ui {
     clearTimeout(this.dirty);
     clearInterval(this.spinner);
     process.stdout.write("\x1b[?1006l\x1b[?1000l\x1b[?2004l\x1b[0m\x1b[?25h\x1b[?1049l");
-    process.stdin.setRawMode(false);
+    try {
+      process.stdin.setRawMode(false);
+    } catch {} // терминала уже нет
   }
 
   private exit() {
@@ -552,7 +574,13 @@ export class Tui implements Ui {
     if (!this.on || this.dirty) return;
     this.dirty = setTimeout(() => {
       this.dirty = undefined;
-      if (this.on) this.paint();
+      if (!this.on) return;
+      try {
+        this.paint();
+      } catch (e) {
+        this.frame = [];
+        this.fault(e);
+      }
     }, 16);
   }
 
