@@ -121,6 +121,8 @@ test("экран: щелчок, ввод, снимок и остановка к�
   process.env.PATH = `${dir}:${process.env.PATH}`;
   const open = (text: string) => new Screen(c.screen, "w").tool().run({ action: "open", text }, { config: c, cwd: dir, signal: new AbortController().signal } as never);
   assert.match(JSON.stringify(await open("http://127.0.0.1:1/x")), /Активно окно: «Browser http:..127.0.0.1:1.x»/);
+  await wait(300);
+  assert.match(x("getactivewindow", "getwindowgeometry"), /Geometry: 1[56]\d\dx8\d\d/);
   await assert.rejects(open("rm -rf"), /http/);
 
   // Слежение переживает сбой, а если не поднимается, работа останавливается с причиной.
