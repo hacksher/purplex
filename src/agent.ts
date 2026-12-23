@@ -113,6 +113,7 @@ export class Agent {
         const calls = r.message.tool_calls ?? [];
         if (!calls.length) {
           if (r.finish === "length") this.ui.notice("Ответ обрезан: провайдер упёрся в лимит длины. Напиши «продолжай»");
+          else if (!r.message.content) this.ui.notice("Модель прислала пустой ответ. Повтори запрос или смени модель через /model");
           return { reason: "done" };
         }
         for (const call of calls) {

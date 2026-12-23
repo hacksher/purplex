@@ -62,9 +62,21 @@ export interface Request {
 
 const MAX_TRIES = 5;
 
+const isObject = (s: string) => {
+  try {
+    const v = JSON.parse(s);
+    return !!v && typeof v === "object" && !Array.isArray(v);
+  } catch {
+    return false;
+  }
+};
+
+const reasonOf = (e: Error) => e.message + (e.cause instanceof Error && e.cause.message ? ` (${e.cause.message})` : "");
+
 export function toWire(m: Message, self: string, field: ReasoningField): Record<string, unknown> {
-  const out: Record<string, unknown> = { role: m.role, content: m.content };
-  if (m.tool_calls?.length) out.tool_calls = m.tool_calls;
+  const out: Record<string, unknown> = { role: m.role, content: m.content ?? (m.tool_calls?.length ? null : "") };
+  // Обрезанные аргументы остаются в журнале, но провайдер примет обратно только правильный JSON.
+  if (m.tool_calls?.length) out.tool_calls = m.tool_calls.map((c) => (isObject(c.function.arguments) ? c : { ...c, function: { ...c.function, arguments: "{}" } }));
   if (m.tool_call_id) out.tool_call_id = m.tool_call_id;
   // Чужие рассуждения другой модели не отправляем: их подпись и формат ей не подходят.
   if (m.role === "assistant" && m.from === self) {
@@ -119,11 +131,10 @@ export async function complete(req: Request): Promise<Completion> {
       const retry = !started && attempt < MAX_TRIES && (network || status === 408 || status === 429 || (status !== null && status >= 500));
       if (!retry) {
         if (!network) throw e;
-        const cause = (e as Error & { cause?: Error }).cause?.message;
-        throw new ProviderError(`Нет связи с ${req.provider}: ${(e as Error).message}${cause ? ` (${cause})` : ""}`);
+        throw new ProviderError(`Нет связи с ${req.provider}: ${reasonOf(e as Error)}`);
       }
       const seconds = retryAfter ?? Math.min(30, 2 ** (attempt - 1));
-      req.onRetry?.((e as Error).message, seconds);
+      req.onRetry?.(reasonOf(e as Error), seconds);
       await sleep(seconds * 1000, req.signal);
     }
   }

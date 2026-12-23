@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { complete } from "../src/llm.ts";
+import { complete, toWire } from "../src/llm.ts";
 import { splitModel } from "../src/config.ts";
 import { toolsFromSpec } from "../src/openapi.ts";
 import { checkCommand, checkHost, validTarget } from "../src/scope.ts";
@@ -28,6 +28,12 @@ test("адаптер: повтор при 429, ошибка 401 сразу, об
   assert.equal(c.requests.length, 1);
 });
 
+test("обрезанные аргументы и пустой ответ не ломают следующий запрос", () => {
+  const w = toWire({ role: "assistant", content: null, tool_calls: [{ id: "a", type: "function", function: { name: "x", arguments: '{"a":' } }] }, "m", "none") as any;
+  assert.equal(w.tool_calls[0].function.arguments, "{}");
+  assert.equal(toWire({ role: "assistant", content: null }, "m", "none").content, "");
+});
+
 test("имя модели может содержать двоеточие", () => {
   const c = config("http://x");
   assert.equal(splitModel("mock:v/m:free", c).model, "v/m:free");
@@ -44,16 +50,19 @@ test("цели: сети, диапазоны, домены, исключения
 
 test("команды: что пропускается, что отклоняется", () => {
   const v = (c: string) => {
-    const r = checkCommand(c, eng());
+    const r = checkCommand(c, eng({ targets: [...eng().targets, "dc01", "fd00::5"] }));
     return r.ok ? "ok" : r.kind;
   };
   for (const c of [
     "nmap -sT -p 1-1000 10.10.0.5 -oX out.xml", "sudo -n nmap 10.10.0.5", "timeout 60 nmap 10.10.0.5", "ffuf -u https://shop.example/FUZZ -w /usr/share/wordlists/dirb/common.txt",
     "ssh user@10.10.0.5 id", "curl -s http://10.10.0.5:8080/a | jq .", "echo 8.8.8.8", "git clone https://github.com/a/b", "nmap --help", "whatweb shop.example", "smbclient -L //10.10.0.5/ -N", "grep -r password .",
-    "gobuster dir -u http://10.10.0.5 -w list.txt", "impacket-GetNPUsers lab.example/user@10.10.0.5",
+    "gobuster dir -u http://10.10.0.5 -w list.txt", "nmap -A 10.10.0.5", "nmap dc01", "nmap 10.10.0.0/24 --exclude 10.10.0.13", "nmap -6 fd00::5", "nmap -oA lab.scan 10.10.0.5",
+    "curl -H 'Host: admin.other.example' http://10.10.0.5/", "curl -d 'u=http://169.254.169.254/' http://10.10.0.5/", "nxc smb 10.10.0.5 -u bob@corp.local -p x -d corp.local", "bash -c 'nmap 10.10.0.5'",
+    "cat > a.sh <<'EOF'\nnmap 8.8.8.8\nEOF\nls", "ls # nmap 8.8.8.8", "sudo -u kali nmap 10.10.0.5", "impacket-GetNPUsers lab.example/user@10.10.0.5",
   ]) assert.equal(v(c), "ok", c);
-  for (const c of ["nmap 10.10.0.13", "nmap 10.10.0.0/16", "id; nmap 8.8.8.8", "echo $(curl http://evil.example)", "bash -c 'nmap 8.8.8.8'", "curl evil.example", "python3 x.py 8.8.8.8", "curl http://user@evil.example/", "curl http://shop.example@evil.example/", "nmap 10.10.0.5 8.8.8.8", "true && /usr/bin/nmap 8.8.8.8", "X=1 nmap 8.8.8.8"]) assert.equal(v(c), "denied", c);
-  for (const c of ["nmap -iL list.txt", "nmap $T", "nmap 10.10.0.5 $T", "nmap", "nmap 134744072", "nmap 10.10.0,1.5"]) assert.notEqual(v(c), "ok", c);
+  for (const c of ["nmap 10.10.0.13", "nmap 10.10.0.0/16", "id; nmap 8.8.8.8", "echo $(curl http://evil.example)", "bash -c 'nmap 8.8.8.8'", "curl evil.example", "python3 x.py 8.8.8.8", "curl http://user@evil.example/", "curl http://shop.example@evil.example/", "nmap 10.10.0.5 8.8.8.8", "true && /usr/bin/nmap 8.8.8.8", "X=1 nmap 8.8.8.8", "sudo -u kali nmap evil.example", "find . -exec nmap 8.8.8.8 \\;", 'echo "$(curl http://evil.example)"', "echo x > /dev/tcp/8.8.8.8/80", "eval nmap 8.8.8.8", "nmap -A 8.8.8.8", "curl http://134744072/",
+    "bash <<EOF\nnmap 8.8.8.8\nEOF", "nmap -6 2001:db8::1", "nmap 10.10.0.0/24 --exclude 10.10.0.1", "n\\map 8.8.8.8", "xargs -I{} nmap evil.example", "curl -H 'Host: shop.example' http://8.8.8.8"]) assert.equal(v(c), "denied", c);
+  for (const c of ["nmap -iL list.txt", "nmap $T", "nmap 10.10.0.5 $T", "nmap", "nmap 134744072", "nmap 10.10.0,1.5", "nmap 10.10.0.5,13", "nmap 10.10.0.* 10.10.0.5", "nmap -iLlist.txt 10.10.0.5", "nmap 10.10.0.5 $(cat t)", "hydra -M hosts 10.10.0.5 ssh"]) assert.notEqual(v(c), "ok", c);
 });
 
 test("пути: выход из папки, ссылки и .git требуют подтверждения", async () => {
