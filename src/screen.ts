@@ -119,7 +119,7 @@ keys = ctypes.create_string_buffer(32)
 print("ready", flush=True)
 if len(sys.argv) > 1: sys.exit()
 was = True
-while not select.select([sys.stdin], [], [], 0.03)[0]:
+while not select.select([sys.stdin], [], [], 0.008)[0]:
     X.XQueryKeymap(d, keys)
     now = bool(keys.raw[code // 8] >> (code % 8) & 1)
     if now and not was: print("esc", flush=True)
