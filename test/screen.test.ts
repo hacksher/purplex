@@ -1,0 +1,96 @@
+import "./helpers.ts";
+import assert from "node:assert/strict";
+import { execFileSync, spawn } from "node:child_process";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { test } from "node:test";
+import { setTimeout as wait } from "node:timers/promises";
+import { Agent, buildTools } from "../src/agent.ts";
+import { wireMessages } from "../src/llm.ts";
+import { keyName, Screen, screenProblem } from "../src/screen.ts";
+import { Store } from "../src/store.ts";
+import { call, config, FakeUi, mock, say, tmp } from "./helpers.ts";
+
+test("экран: клавиши и подсказки, когда режим недоступен", () => {
+  assert.equal(keyName("Ctrl+Enter"), "ctrl+Return");
+  assert.equal(keyName("ctrl+C"), "ctrl+c");
+  assert.equal(keyName("esc"), "Escape");
+  assert.equal(keyName("f5"), "F5");
+  assert.equal(keyName("+"), "plus");
+  assert.throws(() => keyName("a;b"));
+  const yes = () => true;
+  assert.match(screenProblem({ DISPLAY: ":0", WAYLAND_DISPLAY: "wayland-0" }, yes)!, /Wayland/);
+  assert.match(screenProblem({}, yes)!, /DISPLAY/);
+  assert.match(screenProblem({ DISPLAY: ":0" }, (p) => p === "convert")!, /install -y xdotool xinput$/);
+  assert.equal(screenProblem({ DISPLAY: ":0" }, (p) => p !== "convert"), null);
+});
+
+test("экран: модель получает только два последних снимка", () => {
+  const f = join(tmp(), "a.jpg");
+  writeFileSync(f, "img");
+  const w = wireMessages([1, 2, 3].map((n) => ({ role: "user" as const, content: `s${n}`, image: n === 3 ? f + "нет" : f })), "m", "none") as any[];
+  assert.equal(w[0].content, "s1\n[старый снимок убран]");
+  assert.equal(w[1].content[1].image_url.url, "data:image/jpeg;base64,aW1n");
+  assert.match(w[2].content, /убран/);
+});
+
+const missing = ["Xvfb", "xdotool", "xinput", "convert", "xterm", "openbox"].filter((p) => !existsSync("/usr/bin/" + p));
+
+test("экран: щелчок, ввод, снимок и остановка клавишей Esc", { skip: missing.length ? `нет ${missing.join(", ")}` : false, timeout: 60_000 }, async (t) => {
+  const dir = tmp();
+  const kids = [spawn("Xvfb", [":97", "-screen", "0", "1600x900x24"], { stdio: "ignore" })];
+  const saved = { ...process.env };
+  t.after(() => (execFileSync("pkill", ["-f", dir]), kids.reverse().forEach((k) => k.kill()), Object.assign(process.env, saved)));
+  process.env.DISPLAY = ":97";
+  process.env.LC_ALL = "C.UTF-8";
+  delete process.env.WAYLAND_DISPLAY;
+  delete process.env.XDG_SESSION_TYPE;
+  await wait(1000);
+  kids.push(spawn("openbox", [], { stdio: "ignore" }));
+  await wait(500);
+  const x = (...a: string[]) => execFileSync("xdotool", a, { encoding: "utf8" });
+
+  const m = await mock(t, [
+    call("shell", { command: `setsid xterm -geometry 80x24+800+300 -e 'cat > ${dir}/typed' >/dev/null 2>&1 & sleep 1.5` }),
+    call("screen", { action: "look" }),
+    // На снимке 1280 точек по ширине, на экране 1600.
+    call("screen", { action: "click", x: 800, y: 400 }),
+    call("screen", { action: "type", text: "привет flag{1-2}\n" }),
+    call("screen", { action: "zoom", x: 640, y: 240, width: 300, height: 200 }),
+    call("screen", { action: "click", x: 5000, y: 1 }),
+    call("screen", { action: "key", keys: "Escape" }),
+    say("готово"),
+    call("screen", { action: "wait", seconds: 30 }),
+  ]);
+  const store = new Store(":memory:");
+  const c = config(m.url, { approval: "never", screen: { model: null, width: 1280, coords: "pixels" } });
+  const session = store.createSession({ cwd: dir, model: "mock:m", profile: "ctf", engagement: null });
+  const ui = new FakeUi();
+  const a = new Agent({ config: c, store, session, ui, tools: await buildTools(c, "ctf") });
+  assert.match(await a.setMode("screen"), /Esc/);
+  assert.equal((await a.run("реши", new AbortController().signal)).reason, "done", ui.log.join("\n"));
+  await wait(200);
+  assert.equal(readFileSync(join(dir, "typed"), "utf8"), "привет flag{1-2}\n");
+  assert.match(x("getmouselocation"), /x:1000 y:500/);
+  assert.ok(ui.log.some((l) => /вне экрана/.test(l)));
+  const sent = m.requests[2].messages.at(-1);
+  assert.equal(sent.role, "user");
+  assert.equal(Buffer.from(sent.content[1].image_url.url.split(",")[1], "base64").subarray(0, 2).toString("hex"), "ffd8");
+  assert.equal(m.requests[2].messages.at(-2).role, "tool");
+
+  setTimeout(() => x("key", "Escape"), 1500);
+  const from = Date.now();
+  assert.equal((await a.run("ещё", new AbortController().signal)).reason, "aborted");
+  assert.ok(Date.now() - from < 5000);
+
+  await a.setMode("terminal");
+  assert.equal(a.mode, "terminal");
+});
+
+test("экран: своё окно защищено от ввода", async () => {
+  const s = new Screen({ model: null, width: 1280, coords: "pixels" }, "x") as any;
+  s.own = "42";
+  s.x = async () => "42";
+  await assert.rejects(s.typing(), /окно самого Purplex/);
+  await s.typing(["alt+Tab"]);
+});

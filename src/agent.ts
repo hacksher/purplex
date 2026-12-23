@@ -3,10 +3,11 @@ import { release } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { home, resolveKey, secretEnvNames, splitModel, type ApprovalMode, type Config } from "./config.ts";
-import { complete, type Completion, type Message, type ToolCall } from "./llm.ts";
+import { complete, ProviderError, type Completion, type Message, type ToolCall } from "./llm.ts";
 import { loadOpenApi } from "./openapi.ts";
 import { isLimited, type Engagement } from "./scope.ts";
 import { DEFAULT_ENGAGEMENT, engagementPrompt, SECURITY_TOOLS } from "./security.ts";
+import { Screen, screenProblem, type Mode } from "./screen.ts";
 import type { Session, Store } from "./store.ts";
 import { clip, CORE_TOOLS, customTool, schema, type Tool, type ToolContext } from "./tools.ts";
 
@@ -57,6 +58,10 @@ export class Agent {
   approval: ApprovalMode;
   private tools: Tool[];
   private always = new Set<string>();
+  private screen: Screen | null = null;
+  /** Модель, к которой вернуться после режима «Экран». */
+  private before: string | null = null;
+  private image: { path: string; note: string } | null = null;
   private lastPromptTokens = 0;
 
   constructor(o: { config: Config; store: Store; session: Session; ui: Ui; tools: Tool[] }) {
@@ -81,6 +86,36 @@ export class Agent {
     return this.lastPromptTokens;
   }
 
+  get mode(): Mode {
+    return this.screen ? "screen" : "terminal";
+  }
+
+  /** Возвращает пояснение для человека. Ошибка означает, что режим не сменился. */
+  async setMode(mode: Mode): Promise<string> {
+    if (mode === this.mode) return "";
+    const { model } = this.config.screen;
+    if (mode === "terminal") {
+      this.screen = null;
+      if (this.before && this.session.model === model) this.session.model = this.before;
+      this.before = null;
+      this.store.saveSession(this.session);
+      return "Режим «Терминал»: только команды";
+    }
+    const why = screenProblem();
+    if (why) throw new Error(why);
+    if (model && model !== this.session.model) {
+      const { provider, config } = splitModel(model, this.config);
+      // Без ключа этого провайдера остаёмся на текущей модели.
+      if (await resolveKey(provider, config).then(() => true, () => false)) {
+        this.before = this.session.model;
+        this.session.model = model;
+        this.store.saveSession(this.session);
+      }
+    }
+    this.screen = new Screen(this.config.screen, this.session.id);
+    return `Режим «Экран»: Purplex видит рабочий стол и управляет мышью и клавиатурой. Esc в любом окне останавливает. Снимки экрана уходят провайдеру модели, закрой лишнее. Модель: ${this.session.model}`;
+  }
+
   setProfile(name: string, tools: Tool[]) {
     this.session.profile = name;
     this.tools = tools;
@@ -92,6 +127,7 @@ export class Agent {
       profileText(this.session.profile).trim(),
       `Рабочая папка: ${this.session.cwd}\nСистема: ${process.platform} ${release()}\nДата: ${new Date().toISOString().slice(0, 10)}`,
       ...(this.session.profile === "security" ? [engagementPrompt(this.engagement)] : []),
+      ...(this.screen ? [this.screen.prompt()] : []),
     ].join("\n\n");
   }
 
@@ -105,15 +141,24 @@ export class Agent {
     const { steps, minutes, costUsd } = this.config.limits;
     const clock = new AbortController();
     const timer = minutes ? setTimeout(() => clock.abort(), minutes * 60_000) : undefined;
-    const both = AbortSignal.any([signal, clock.signal]);
+    const esc = new AbortController();
+    const both = AbortSignal.any([signal, clock.signal, esc.signal]);
+    const { screen } = this;
+    const tools = screen ? [...this.tools, screen.tool()] : this.tools;
+    let unwatch = () => {};
+    this.image = null;
     try {
+      if (screen) unwatch = await screen.watch(() => esc.abort(), (why) => {
+        this.ui.notice(`Клавиша Esc больше не отслеживается (${why}), поэтому работа остановлена`);
+        esc.abort();
+      });
       for (let step = 1; ; step++) {
         if (steps && step > steps) return { reason: "limit", detail: `шагов: ${steps}` };
         if (costUsd && this.store.cost(this.session.id) >= costUsd) return { reason: "limit", detail: `стоимость сессии: $${costUsd}` };
         if (this.config.compactAtTokens && this.lastPromptTokens > this.config.compactAtTokens) await this.compact(both);
 
         const history = this.store.history(this.session.id).map((h) => h.message);
-        const r = await this.ask(this.session.model, [{ role: "system", content: this.systemPrompt() }, ...history], this.tools, both, true);
+        const r = await this.ask(this.session.model, [{ role: "system", content: this.systemPrompt() }, ...history], tools, both, true);
         this.lastPromptTokens = r.usage?.promptTokens ?? 0;
         this.store.add(this.session.id, "message", r.message);
         if (costUsd && r.usage?.costUsd == null) {
@@ -134,16 +179,22 @@ export class Agent {
         }
         for (const call of calls) {
           both.throwIfAborted();
-          const content = await this.execute(call, both);
+          const content = await this.execute(call, both, tools);
           this.store.add(this.session.id, "message", { role: "tool", tool_call_id: call.id, content } satisfies Message);
         }
+        // Картинку принимают только сообщения пользователя, и она должна идти после всех результатов.
+        const img = this.image as { path: string; note: string } | null;
+        if (img) this.store.add(this.session.id, "message", { role: "user", content: `Снимок экрана от инструмента screen. ${img.note}`, image: img.path } satisfies Message);
+        this.image = null;
       }
     } catch (e) {
       this.repair();
-      if (signal.aborted) return { reason: "aborted" };
+      if (signal.aborted || esc.signal.aborted) return { reason: "aborted" };
       if (clock.signal.aborted) return { reason: "limit", detail: `минут: ${minutes}` };
+      if (screen && e instanceof ProviderError && e.status !== null && e.status >= 400 && e.status < 500 && ![401, 402, 403, 429].includes(e.status)) throw new Error(`${e.message}\nВозможно, модель ${this.session.model} не принимает картинки. Выбери другую через /models`);
       throw e;
     } finally {
+      unwatch();
       clearTimeout(timer);
       this.store.saveSession(this.session);
     }
@@ -163,9 +214,9 @@ export class Agent {
     return r;
   }
 
-  private async execute(call: ToolCall, signal: AbortSignal): Promise<string> {
+  private async execute(call: ToolCall, signal: AbortSignal, tools: Tool[]): Promise<string> {
     const { name } = call.function;
-    const tool = this.tools.find((t) => t.name === name);
+    const tool = tools.find((t) => t.name === name);
     let preview = "";
     try {
       if (!tool) throw new Error(`Нет инструмента ${name}`);
@@ -178,7 +229,7 @@ export class Agent {
       if (!args || typeof args !== "object" || Array.isArray(args)) throw new Error("Аргументы должны быть объектом JSON");
       checkArgs(tool, args);
       preview = tool.preview(args);
-      const ctx: ToolContext = { cwd: this.session.cwd, config: this.config, store: this.store, engagement: this.engagement, signal };
+      const ctx: ToolContext = { cwd: this.session.cwd, config: this.config, store: this.store, engagement: this.engagement, signal, image: (path, note) => (this.image = { path, note }) };
       const need = await this.decide(tool, args, ctx);
       if (need.ask) {
         const a = await this.ui.approve(name, preview, signal);

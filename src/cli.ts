@@ -15,6 +15,7 @@ const { Agent, buildTools, profileText } = await import("./agent.ts");
 const { banner, clean, FIRST_RUN, Terminal } = await import("./ui.ts");
 const { report, normalizeTargets } = await import("./security.ts");
 const { validTarget } = await import("./scope.ts");
+const { checkMode, MODES, screenProblem } = await import("./screen.ts");
 type Session = import("./store.ts").Session;
 type Engagement = import("./scope.ts").Engagement;
 
@@ -34,12 +35,14 @@ const HELP = `Purplex, агентный харнесс для терминала
   purplex report ИМЯ [файл]        отчёт по проверке
 
 Ключи:
-  -m, --model провайдер:модель     -p, --profile security|general|свой
+  -m, --model провайдер:модель     -p, --profile security|general|ctf|свой
   -e, --engagement ИМЯ             -a, --approval all|risky|never
   -c, --config файл                --plain построчный интерфейс
+  --screen                         режим «Экран»: видит экран, управляет мышью и клавиатурой
   -h, --help     -v, --version`;
 
 const CHAT_HELP = `/model [провайдер:модель]   показать или сменить модель
+/mode [terminal|screen]      режим: только команды или ещё и экран
 /approval [all|risky|never]  подтверждения: всё, опасное, ничего
 /engagement [имя]            показать или выбрать проверку
 /findings                    находки проверки
@@ -60,6 +63,7 @@ const { values: opt, positionals } = parseArgs({
     help: { type: "boolean", short: "h" },
     version: { type: "boolean", short: "v" },
     plain: { type: "boolean" },
+    screen: { type: "boolean" },
     authorization: { type: "string" },
     target: { type: "string", multiple: true },
     exclude: { type: "string", multiple: true },
@@ -83,6 +87,9 @@ async function main(): Promise<number> {
   }
   const config = loadConfig(opt.config);
   if (opt.approval) config.approval = checkApproval(opt.approval);
+  if (opt.screen) config.mode = "screen";
+  // Модель, названную явно, режим «Экран» не меняет.
+  if (opt.model) config.screen.model = null;
   if (cmd === "models") {
     const name = args[0] ?? config.model.split(":")[0]!;
     const p = config.providers[name];
@@ -149,6 +156,7 @@ function doctor(config: Config): number {
     `Модель: ${config.model}`,
     `Адрес: ${current.config.baseUrl}`,
     ...Object.entries(config.providers).map(([n, p]) => `Ключ ${n}: ${p.apiKeyCommand ? "берётся из команды" : !p.apiKeyEnv ? "не нужен" : process.env[p.apiKeyEnv] ? `есть (${p.apiKeyEnv})` : `нет, задай ${p.apiKeyEnv}`}`),
+    `Режим «Экран»: ${screenProblem() ?? "готов"}`,
     `Установлены: ${tools.filter(has).join(", ") || "ничего из списка"}`,
     `Не найдены: ${tools.filter((t) => !has(t)).join(", ") || "нет"}`,
   ].join("\n"));
@@ -189,6 +197,7 @@ async function agent(store: InstanceType<typeof Store>, config: Config, cmd: str
   const a = new Agent({ config, store, session, ui, tools });
 
   if (hello && oneShot) ui.notice(hello);
+  if (config.mode === "screen") ui.notice(await a.setMode("screen"));
   let running: AbortController | null = null;
   const turn = async (text: string): Promise<number> => {
     running = new AbortController();
@@ -209,7 +218,9 @@ async function agent(store: InstanceType<typeof Store>, config: Config, cmd: str
   if (oneShot) {
     process.once("SIGINT", () => running?.abort());
     process.once("SIGTERM", () => running?.abort());
-    return turn(input);
+    const code = await turn(input);
+    await a.setMode("terminal");
+    return code;
   }
 
   ui.open(() => (running ? running.abort() : ui.close()));
@@ -217,6 +228,7 @@ async function agent(store: InstanceType<typeof Store>, config: Config, cmd: str
     ["Модель", session.model],
     ["Профиль", session.profile],
     ...(session.profile === "security" ? [["Проверка", a.engagement.name]] : []),
+    ["Режим", MODES[a.mode]],
     ["Подтверждения", a.approval],
     ["Сессия", session.id],
   ] as [string, string][];
@@ -247,6 +259,8 @@ async function agent(store: InstanceType<typeof Store>, config: Config, cmd: str
           store.saveSession(session);
         }
         ui.line(session.model);
+      } else if (name === "/mode") {
+        ui.notice((await a.setMode(checkMode(arg || (a.mode === "screen" ? "terminal" : "screen")))) || MODES[a.mode]);
       } else if (name === "/approval") {
         if (arg) a.approval = checkApproval(arg);
         ui.line(a.approval);
@@ -275,6 +289,7 @@ async function agent(store: InstanceType<typeof Store>, config: Config, cmd: str
     }
   }
   ui.close();
+  await a.setMode("terminal");
   ui.line(ui.paint("muted", session.title ? `Продолжить: purplex resume ${session.id}` : "Пока"));
   return 0;
 }

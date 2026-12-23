@@ -7,6 +7,7 @@ import { Agent, buildTools, profileText, type Answer, type Ui } from "./agent.ts
 import { checkApproval, home, resolveKey, splitModel, type ApprovalMode, type Config } from "./config.ts";
 import { listModels } from "./llm.ts";
 import { isLimited } from "./scope.ts";
+import { checkMode, MODES, type Mode } from "./screen.ts";
 import { report } from "./security.ts";
 import type { Session, Store } from "./store.ts";
 import { cut, Editor, fit, Keys, lineWidth, markdown, paintLine, short, width, wrap, type Color, type Depth, type Key, type Line, type Span } from "./term.ts";
@@ -45,7 +46,7 @@ interface Command extends Choice {
 }
 
 const SPIN = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
-const PROFILE: Record<string, string> = { security: "Security", general: "General" };
+const PROFILE: Record<string, string> = { security: "Security", general: "General", ctf: "CTF" };
 const APPROVAL: Record<ApprovalMode, string> = { all: "спрашивает всё", risky: "спрашивает опасное", never: "не спрашивает" };
 const show = (s: string) => clean(s).replace(/\t/g, "    ");
 const num = (n: number) => n.toLocaleString("ru-RU").replace(/\u00a0|\u202f/g, " ");
@@ -63,6 +64,8 @@ export class Tui implements Ui {
   private agent!: Agent;
   private version: string;
   private hello: string;
+  /** Предупреждение первого запуска. */
+  private warning: string;
   private depth: Depth;
 
   private items: Item[] = [];
@@ -98,7 +101,7 @@ export class Tui implements Ui {
     this.store = o.store;
     this.session = o.session;
     this.version = o.version;
-    this.hello = o.hello;
+    this.hello = this.warning = o.hello;
     this.reasoningOn = o.config.showReasoning;
     this.depth = colorDepth();
   }
@@ -134,6 +137,7 @@ export class Tui implements Ui {
       await new Promise<void>((r) => (this.finish = r));
     } finally {
       this.leave();
+      await this.agent.setMode("terminal");
       process.stdin.off("data", data).pause();
       process.stdout.off("resize", resize);
       process.off("uncaughtException", fault).off("unhandledRejection", fault);
@@ -170,17 +174,19 @@ export class Tui implements Ui {
     this.finish?.();
   }
 
-  private async open(session: Session) {
+  private async open(session: Session, mode: Mode = this.agent?.mode ?? this.config.mode) {
+    await this.agent?.setMode("terminal");
     const approval = this.agent?.approval ?? this.config.approval;
     const tools = await buildTools(this.config, session.profile);
     this.session = session;
     this.agent = new Agent({ config: this.config, store: this.store, session, ui: this, tools });
     this.agent.approval = approval;
+    if (mode === "screen") await this.guard(() => this.setMode(mode));
     this.items = [];
     this.scroll = 0;
     const calls = new Map<string, Item & { kind: "tool" }>();
     for (const m of this.store.transcript(session.id)) {
-      if (m.role === "user") this.items.push({ kind: "user", text: m.content ?? "" });
+      if (m.role === "user" && !m.image) this.items.push({ kind: "user", text: m.content ?? "" });
       if (m.reasoning) this.items.push({ kind: "reasoning", text: m.reasoning });
       if (m.role === "assistant" && m.content) this.items.push({ kind: "text", text: m.content });
       for (const c of m.tool_calls ?? []) {
@@ -330,6 +336,7 @@ export class Tui implements Ui {
       c("sessions", "Открыть сессию", "ctrl+x l", () => this.slash("sessions")),
       c("models", "Сменить модель", "ctrl+x m", () => this.slash("models")),
       c("profile", "Сменить профиль", "tab", () => this.slash("profile")),
+      c("mode", "Режим: терминал или экран", "shift+tab", () => this.slash("mode")),
       c("approval", "Подтверждения", "ctrl+x a", () => this.slash("approval")),
       c("engagement", "Выбрать проверку", "ctrl+x e", () => this.slash("engagement")),
       c("findings", "Находки", "ctrl+x f", () => this.slash("findings")),
@@ -351,8 +358,11 @@ export class Tui implements Ui {
     switch (name) {
       case "new": {
         this.idle();
+        if (!this.items.length) return;
+        const { mode } = this.agent;
+        await this.agent.setMode("terminal");
         const { cwd, model, profile, engagement } = this.session;
-        if (this.items.length) await this.open(this.store.createSession({ cwd, model, profile, engagement }));
+        await this.open(this.store.createSession({ cwd, model, profile, engagement }), mode);
         return;
       }
       case "sessions":
@@ -387,7 +397,12 @@ export class Tui implements Ui {
           this.agent.setProfile(p, await buildTools(this.config, p));
         };
         if (arg) return set(arg);
-        return set(this.session.profile === "security" ? "general" : "security");
+        const all = Object.keys(PROFILE);
+        return set(all[(all.indexOf(this.session.profile) + 1) % all.length]!);
+      }
+      case "mode": {
+        this.idle();
+        return this.setMode(arg ? checkMode(arg) : this.agent.mode === "screen" ? "terminal" : "screen");
       }
       case "approval": {
         const set = (m: ApprovalMode) => void (this.agent.approval = m);
@@ -431,7 +446,7 @@ export class Tui implements Ui {
         return this.say(this.reasoningOn ? "Рассуждения показаны" : "Рассуждения скрыты");
       case "help":
         return this.notice(
-          "enter отправить · alt+enter или ctrl+j новая строка\nesc два раза остановить · ctrl+c очистить ввод или выйти\ntab профиль · ctrl+p команды · / команды · @ файлы\npgup, pgdn или колесо прокрутка\nВыделить текст мышью: удерживай shift",
+          "enter отправить · alt+enter или ctrl+j новая строка\nesc два раза остановить · ctrl+c очистить ввод или выйти\ntab профиль · shift+tab режим · ctrl+p команды · / команды · @ файлы\npgup, pgdn или колесо прокрутка\nВыделить текст мышью: удерживай shift",
         );
       case "exit":
       case "quit":
@@ -439,6 +454,13 @@ export class Tui implements Ui {
       default:
         throw new Error(`Неизвестная команда /${name}`);
     }
+  }
+
+  private async setMode(mode: Mode) {
+    const note = await this.agent.setMode(mode);
+    if (!note) return;
+    if (this.items.length) return this.say(note);
+    this.hello = [this.warning, note].filter(Boolean).join("\n\n");
   }
 
   // ---- Клавиши ----
@@ -485,7 +507,8 @@ export class Tui implements Ui {
       else this.stopAsked = Date.now();
       return;
     }
-    if (k.name === "tab" || k.name === "backtab") return void this.guard(() => this.slash("profile"));
+    if (k.name === "backtab") return void this.guard(() => this.slash("mode"));
+    if (k.name === "tab") return void this.guard(() => this.slash("profile"));
     if (k.name === "enter" && !k.alt && !k.shift) return this.submit();
     if (k.name === "up" || k.name === "down") {
       if (this.editor.vertical(k.name === "up" ? -1 : 1, this.inputWidth())) return;
@@ -642,7 +665,7 @@ export class Tui implements Ui {
     const lines: Line[] = [...blank(top), ...logo, [], []];
     const y = lines.length;
     lines.push(...input.lines.map((l) => pad(l, x)), pad(sides([], this.keysHint(), w), x));
-    if (this.hello) lines.push([], ...wrap([{ t: this.hello, f: "muted" }], w).map((l) => pad(l, x)));
+    if (this.hello) lines.push([], ...this.hello.split("\n").flatMap((t) => wrap([{ t, f: "muted" }], w)).map((l) => pad(l, x)));
     while (lines.length < H - 1) lines.push([]);
     lines.length = H;
     lines[H - 1] = pad(sides([{ t: short(tilde(this.session.cwd), W - 16), f: "muted" }], [{ t: this.version, f: "muted" }], W - 4), 2);
@@ -708,7 +731,7 @@ export class Tui implements Ui {
   }
 
   private keysHint(): Line {
-    return [{ t: "tab " }, { t: "профиль  ", f: "muted" }, { t: "ctrl+p " }, { t: "команды", f: "muted" }];
+    return [{ t: "tab " }, { t: "профиль  ", f: "muted" }, { t: "shift+tab " }, { t: "режим  ", f: "muted" }, { t: "ctrl+p " }, { t: "команды", f: "muted" }];
   }
 
   private inputView(w: number, max: number, small = false): { lines: Line[]; cursor: [number, number] } {
@@ -720,6 +743,7 @@ export class Tui implements Ui {
     const provider = this.session.model.split(":")[0]!;
     const meta: Line = [
       { t: (PROFILE[this.session.profile] ?? show(this.session.profile)) + "  ", f: "violet" },
+      { t: MODES[this.agent.mode] + "  ", f: this.agent.mode === "screen" ? "rose" : "lilac" },
       { t: short(this.modelName(), w - 30) + " " },
       { t: provider, f: "muted" },
     ];
@@ -790,6 +814,7 @@ export class Tui implements Ui {
     if (max) out.push(m(`${Math.round((t / max) * 100)}% до сжатия`));
     const cost = this.store.cost(s.id);
     if (cost) out.push(m(`$${cost.toFixed(4)}`));
+    out.push([], head("Режим"), m(MODES[this.agent.mode]));
     out.push([], head("Подтверждения"), m(APPROVAL[this.agent.approval]));
     if (s.profile === "security") {
       out.push([], head("Проверка"), [{ t: short(show(e.name), w), f: "lilac" }], ...(isLimited(e) ? [] : [m("узлы не ограничены")]), ...e.targets.slice(0, 5).map((x) => m("• " + x)));
