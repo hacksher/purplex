@@ -10,7 +10,7 @@ import { stopSessions } from "./live.ts";
 import { SESSION_TOOL } from "./session.ts";
 import { loadOpenApi } from "./openapi.ts";
 import { isLimited, type Engagement } from "./scope.ts";
-import { DEFAULT_ENGAGEMENT, engagementPrompt, SECURITY_TOOLS } from "./security.ts";
+import { DEFAULT_ENGAGEMENT, drives, engagementPrompt, REPORT_TOOL, SECURITY_GO, SECURITY_NUDGES, securityContinue, securityPause, SECURITY_TOOLS } from "./security.ts";
 import { Screen, screenProblem, type Mode } from "./screen.ts";
 import type { Session, Store } from "./store.ts";
 import { clip, CORE_TOOLS, customTool, schema, type Tool, type ToolContext } from "./tools.ts";
@@ -162,6 +162,12 @@ export class Agent {
     /** Модель попросили остановиться, поэтому её следующий ответ без вызовов ещё не конец работы. */
     let asked = false;
     let slips = 0;
+    // Автономная проверка: харнесс сам ведёт цепочку до отчёта и напоминает продолжить.
+    const autonomous = this.session.profile === "security" && drives(this.engagement);
+    const goText = autonomous ? SECURITY_GO : CTF_GO;
+    let nudges = 0;
+    let didWork = false;
+    let reportWritten = false;
     try {
       if (screen) unwatch = await screen.watch(() => esc.abort(), (why) => {
         this.ui.notice(`Слежение за клавишей Esc оборвалось и не восстановилось (${why}). Работа остановлена, чтобы Purplex не управлял мышью без экстренной остановки. Отправь задачу ещё раз или проверь: purplex doctor`);
@@ -220,11 +226,17 @@ export class Agent {
         const calls = r.message.tool_calls ?? [];
         if (!calls.length && asked) {
           plan = asked = false;
-          this.store.add(this.session.id, "message", { role: "user", content: CTF_GO } satisfies Message);
+          this.store.add(this.session.id, "message", { role: "user", content: goText } satisfies Message);
           continue;
         }
         plan = asked = false;
         if (!calls.length) {
+          // Автономная проверка не замолкает до отчёта: пока сделана работа, но отчёта нет, напоминаем продолжить.
+          if (autonomous && didWork && !reportWritten && nudges < SECURITY_NUDGES && (r.message.content ?? "").trim()) {
+            nudges++;
+            this.store.add(this.session.id, "message", { role: "user", content: securityContinue(this.engagement) } satisfies Message);
+            continue;
+          }
           if (r.finish === "length") this.ui.notice("Ответ обрезан: провайдер упёрся в лимит длины. Напиши «продолжай»");
           else if (!r.message.content) this.ui.notice("Модель прислала пустой ответ. Повтори запрос или смени модель через /model");
           return { reason: "done" };
@@ -232,13 +244,18 @@ export class Agent {
         for (const call of calls) {
           both.throwIfAborted();
           const content = await this.execute(call, both, tools);
+          // Удачный вызов (не отказ и не отклонение целей) означает реальную работу; отчёт завершает цепочку.
+          if (!content.startsWith("Ошибка")) {
+            didWork = true;
+            if (call.function.name === REPORT_TOOL) reportWritten = true;
+          }
           this.store.add(this.session.id, "message", { role: "tool", tool_call_id: call.id, content } satisfies Message);
         }
         // Картинку принимают только сообщения пользователя, и она должна идти после всех результатов.
         for (const img of this.images) this.store.add(this.session.id, "message", { role: "user", content: img.note, image: img.path } satisfies Message);
         this.images = [];
         // Отдельным сообщением: указания внутри вывода команд модель считает данными и пропускает.
-        const pause = this.session.profile === "ctf" ? ctfPause(step) : "";
+        const pause = this.session.profile === "ctf" ? ctfPause(step) : autonomous ? securityPause(step) : "";
         plan = asked = !!pause;
         if (pause) this.store.add(this.session.id, "message", { role: "user", content: pause } satisfies Message);
       }
