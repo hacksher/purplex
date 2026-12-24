@@ -48,7 +48,7 @@ test("экран: модель получает только три послед
   const f = join(tmp(), "a.jpg");
   writeFileSync(f, "img");
   const w = wireMessages([1, 2, 3, 4].map((n) => ({ role: "user" as const, content: `s${n}`, image: n === 4 ? f + "нет" : f })), "m", "none") as any[];
-  assert.equal(w[0].content, "s1\n[старый снимок убран]");
+  assert.equal(w[0].content, "s1\n[картинка убрана, чтобы не занимать место. Нужна снова: открой ещё раз]");
   assert.equal(w[1].content[1].image_url.url, "data:image/jpeg;base64,aW1n");
   assert.ok(Array.isArray(w[2].content));
   assert.match(w[3].content, /убран/);
