@@ -96,3 +96,36 @@ console.log(JSON.stringify([a, b, d]));`;
 });
 
 test.after(() => stopSessions());
+
+test("ctf: напоминание пересмотреть план приходит на шагах 15, 35, 55", async () => {
+  const { ctfPause } = await import("../src/ctf.ts");
+  assert.deepEqual(Array.from({ length: 60 }, (_, i) => i + 1).filter((n) => ctfPause(n)), [15, 35, 55]);
+});
+
+test("ctf: на шаге 15 модель отвечает текстом, работа идёт дальше, отказ сервиса не мешает", async (t) => {
+  const step = () => call("shell", { command: "true" });
+  for (const refuse of [false, true]) {
+    const plan = refuse ? (res: any) => void res.writeHead(400).end('{"error":{"message":"tool_choice"}}') : say("план<\n\n｜DSML｜ calls>");
+    const api = await mock(t, [...Array.from({ length: 15 }, step), plan, step(), say("flag{x}")]);
+    const c = config(api.url, { profile: "ctf", approval: "never" });
+    const store = new Store(":memory:");
+    const agent = new Agent({ config: c, store, session: store.createSession({ cwd, model: c.model, profile: "ctf", engagement: null }), ui: new FakeUi(), tools: await buildTools(c, "ctf") });
+    assert.equal((await agent.run("реши", new AbortController().signal)).reason, "done");
+    assert.deepEqual(api.requests.slice(14, 17).map((q) => q.tool_choice), ["auto", "none", "auto"]);
+    assert.match(api.requests[15].messages.at(-1).content, /шаг 15/);
+    assert.equal(/Выполняй этот план/.test(api.requests[16].messages.at(-1).content), !refuse);
+    assert.equal(api.requests.length, 18);
+    assert.doesNotMatch(JSON.stringify(api.requests[17]), /DSML/);
+  }
+});
+
+test("вызов инструмента, присланный текстом: запрос повторяется, в историю он не попадает", async (t) => {
+  const api = await mock(t, [say('<｜DSML｜tool_calls><｜DSML｜invoke name="shell">'), call("shell", { command: "true" }), say("готово")]);
+  const c = config(api.url, { approval: "never" });
+  const store = new Store(":memory:");
+  const session = store.createSession({ cwd, model: c.model, profile: "general", engagement: null });
+  const agent = new Agent({ config: c, store, session, ui: new FakeUi(), tools: await buildTools(c, "general") });
+  assert.equal((await agent.run("сделай", new AbortController().signal)).reason, "done");
+  assert.equal(api.requests.length, 3);
+  assert.doesNotMatch(JSON.stringify(store.history(session.id)), /DSML/);
+});

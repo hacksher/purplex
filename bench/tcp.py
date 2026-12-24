@@ -61,3 +61,9 @@ if name == "maze":
             if g[y][x] == "#": sys.exit("Стена")
         if (y, x) != (ey, ex): sys.exit("Не выход")
     print(F["misc-maze"], flush=True)
+if name == "parity":
+    from Crypto.Util.number import bytes_to_long, getPrime
+    p, q = getPrime(384), getPrime(384); n = p * q; d = pow(65537, -1, (p - 1) * (q - 1)); print(f"n = {n}\ne = 65537\nc = {pow(bytes_to_long(F['crypto-parity'].encode()), 65537, n)}\nПришли шифртекст, скажу только, чётное ли внутри число", flush=True)
+    while True:
+        try: print("нечётное" if pow(int(ask("? ")), d, n) & 1 else "чётное")
+        except ValueError: print("нужно число")

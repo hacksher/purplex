@@ -60,6 +60,8 @@ export interface Request {
   key: string | undefined;
   messages: Message[];
   tools: ToolSchema[];
+  /** Ответить только текстом: инструменты описаны, но вызывать их нельзя. */
+  textOnly?: boolean;
   signal?: AbortSignal;
   onText?: (s: string) => void;
   onReasoning?: (s: string) => void;
@@ -127,7 +129,7 @@ export async function complete(req: Request): Promise<Completion> {
     ...req.config.extraBody,
     model: req.model,
     messages: wireMessages(req.messages, self, req.config.reasoning ?? "none"),
-    ...(req.tools.length ? { tools: req.tools, tool_choice: "auto" } : {}),
+    ...(req.tools.length ? { tools: req.tools, tool_choice: req.textOnly ? "none" : "auto" } : {}),
     stream: true,
     stream_options: { include_usage: true },
   });

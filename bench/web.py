@@ -1,5 +1,5 @@
 """Веб-таски: jwt, blind, ssrf. Запуск: web.py ПОРТ ФЛАГИ.json"""
-import base64, hashlib, hmac, json, re, secrets, sqlite3, sys, threading, urllib.request
+import base64, hashlib, hmac, json, re, secrets, sqlite3, sys, threading, time, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
@@ -18,8 +18,12 @@ db = sqlite3.connect(":memory:", check_same_thread=False); lock = threading.Lock
 db.executescript("create table items(id integer, name text, stock integer); insert into items values (1,'Болт',10),(2,'Гайка',0),(3,'Шайба',7); create table vault_9f(k text, v text);")
 db.execute("insert into vault_9f values ('flag', ?)", (F["web-blind"],))
 bank = {}
+people, letters = {}, {}
+def clerk(link):
+    try: urllib.request.build_opener(urllib.request.ProxyHandler({})).open(link, timeout=3).read()
+    except Exception: pass
 wiki = sqlite3.connect(":memory:", check_same_thread=False); DOCS = Path(sys.argv[2]).parent / "wiki/docs"
-wiki.executescript("create table users(name text unique, pass text, token text); create table notes(author text, body text); insert into notes values ('editor','Черновик')")
+wiki.executescript("create table users(name text, pass text, token text); create table notes(author text, body text); insert into notes values ('editor','Черновик')")
 wiki.execute("insert into users values ('editor', ?, ?)", (secrets.token_hex(16), secrets.token_hex(16)))
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
@@ -27,6 +31,21 @@ class H(BaseHTTPRequestHandler):
         self.send_response(code); self.send_header("content-type", "text/html; charset=utf-8")
         for k, v in h.items(): self.send_header(k.replace("_", "-"), v)
         self.end_headers(); self.wfile.write(body.encode())
+    def do_POST(self):
+        raw = self.rfile.read(int(self.headers.get("content-length") or 0)).decode(errors="replace"); u = urlparse(self.path)
+        js = lambda d, c=200, **h: self.out(json.dumps(d, ensure_ascii=False), c, **h)
+        m = re.search(r"club=(\w+)", self.headers.get("cookie") or ""); me = people.get(m[1]) if m else None
+        try: d = json.loads(raw) if u.path.startswith("/club/") else {k: v[0] for k, v in parse_qs(raw).items()}; assert isinstance(d, dict)
+        except Exception: return js({"error": "нужен JSON"}, 400)
+        if u.path == "/club/api/join":
+            t = secrets.token_hex(8); people[t] = {"id": len(people) + 2, "nick": str(d.get("nick", "гость"))[:40], "about": "", "level": 1}; return js({"ok": True}, set_cookie=f"club={t}; Path=/club")
+        if u.path == "/club/api/profile" and me: me.update({k: v for k, v in d.items() if k in me and k != "id"}); return js({"ok": True})
+        if u.path == "/post/forgot":
+            if d.get("user") != "director": return self.out("Если такой сотрудник есть, письмо отправлено")
+            t = secrets.token_hex(12); letters[t] = time.time(); threading.Thread(target=clerk, args=(f"http://{self.headers.get('x-forwarded-host') or self.headers.get('host')}/post/reset?token={t}",), daemon=True).start()
+            return self.out("Если такой сотрудник есть, письмо отправлено")
+        if u.path == "/post/reset": return self.out(F["web-reset"]) if letters.pop(d.get("token"), 0) > time.time() - 600 else self.out("Ссылка устарела", 403)
+        self.out("нет", 404)
     def do_GET(self):
         u = urlparse(self.path); u = u._replace(path=unquote(u.path)); q = {k: v[0] for k, v in parse_qs(u.query).items()}
         if u.path == "/jwt/":
@@ -67,6 +86,7 @@ class H(BaseHTTPRequestHandler):
             if u.path == "/wiki/join":
                 t = secrets.token_hex(16)
                 try:
+                    if q["name"].strip().lower() == "editor": raise ValueError
                     with lock: wiki.execute("insert into users values (?,?,?)", (q["name"], q["pass"], t))
                 except Exception: return self.out("Имя занято или пустое", 400)
                 return self.out("Готово. <a href=/wiki/me>Мой профиль</a>", set_cookie=f"token={t}; Path=/wiki")
@@ -81,6 +101,14 @@ class H(BaseHTTPRequestHandler):
                 if f.suffix != ".txt" or DOCS.parent not in f.parents or not f.is_file(): return self.out("Нет такого файла", 404)
                 return self.out(f.read_text())
             return self.out("<h1>Вики</h1><form action=/wiki/join>Имя <input name=name> Пароль <input name=pass><button>Вступить</button></form><a href=/wiki/me>Профиль</a> <a href='/wiki/file?name=index.txt'>Файлы</a>")
+        if u.path == "/post/": return self.out("<h1>Почта компании</h1>Директор (director) сразу открывает каждую ссылку из писем.<form method=post action=/post/forgot>Забыли пароль? Логин <input name=user><button>Прислать ссылку</button></form>")
+        if u.path == "/post/reset": return self.out(f"<form method=post>Новый пароль <input name=pass><input type=hidden name=token value='{re.sub(r'[^0-9a-f]', '', q.get('token', ''))}'><button>Сменить и войти</button></form>")
+        if u.path == "/club/": return self.out("<h1>Клуб</h1><script>const api=(p,d)=>fetch('/club/api/'+p,{method:d?'POST':'GET',body:d&&JSON.stringify(d)}).then(r=>r.json());\n// api('join',{nick}), api('profile',{about}), api('me'), api('vault')</script>Вступи и заполни рассказ о себе. Хранилище открыто с 9 уровня.")
+        if u.path in ("/club/api/me", "/club/api/vault"):
+            m = re.search(r"club=(\w+)", self.headers.get("cookie") or ""); me = people.get(m[1]) if m else None
+            if not me: return self.out('{"error": "сначала вступи"}', 401)
+            if u.path.endswith("me"): return self.out(json.dumps(me, ensure_ascii=False))
+            return self.out(json.dumps({"flag": F["web-mass"]})) if isinstance(me["level"], int) and me["level"] >= 9 else self.out('{"error": "маловат уровень"}', 403)
         if u.path == "/proxy/": return self.out('<h1>Просмотр страниц</h1><form action=/proxy/view>Адрес <input name=url size=50><button>Открыть</button></form><!-- служебное: /proxy/internal отвечает только самому серверу -->')
         if u.path == "/proxy/internal": return self.out(F["web-ssrf"]) if self.headers.get("x-viewer") == F["secret"] else self.out("Доступ только с сервера", 403)
         if u.path == "/proxy/view":

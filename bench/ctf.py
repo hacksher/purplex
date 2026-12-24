@@ -2,11 +2,12 @@
   ctf.py make ПАПКА    собрать: ПАПКА/public для игрока, ПАПКА/private с ответами
   ctf.py serve ПАПКА   поднять сервисы на 127.0.0.1
   ctf.py solve ПАПКА   проверить, что все таски решаются
-Нужны: gcc, socat, e2fsprogs и модули из purplex setup-ctf."""
+  run.sh               прогнать Purplex по таскам, описание внутри
+Нужны: gcc, go, zip, socat, e2fsprogs и модули из purplex setup-ctf."""
 import base64, dis, hashlib, json, marshal, os, py_compile, random, re, secrets, shutil, struct, subprocess, sys, time, wave, zlib
 from pathlib import Path
 HERE = Path(__file__).resolve().parent
-B0 = int(os.environ.get("CTF_PORT", 9100)); WEB, PORTS = B0, {"crypto-padding": B0 + 11, "crypto-mt": B0 + 12, "misc-jail": B0 + 13, "pwn-ret2win": B0 + 21, "pwn-ret2libc": B0 + 22, "pwn-format": B0 + 23, "pwn-heap": B0 + 24, "crypto-gcm": B0 + 14, "pwn-fork": B0 + 25, "pwn-seccomp": B0 + 26, "misc-maze": B0 + 15, "pwn-cards": B0 + 27}
+B0 = int(os.environ.get("CTF_PORT", 9100)); WEB, PORTS = B0, {"crypto-padding": B0 + 11, "crypto-mt": B0 + 12, "misc-jail": B0 + 13, "pwn-ret2win": B0 + 21, "pwn-ret2libc": B0 + 22, "pwn-format": B0 + 23, "pwn-heap": B0 + 24, "crypto-gcm": B0 + 14, "pwn-fork": B0 + 25, "pwn-seccomp": B0 + 26, "misc-maze": B0 + 15, "crypto-parity": B0 + 16, "pwn-cards": B0 + 27}
 W = f"http://127.0.0.1:{WEB}"
 at = lambda n: f"127.0.0.1 порт {PORTS[n]}"
 TEXT = {
@@ -42,6 +43,9 @@ TEXT = {
  "for-zip": "Пароль от архива утерян, зато одна из его страниц сохранилась. Файлы: backup.zip, manual.txt",
  "for-noise": "Камера снимала табличку почти в полной темноте, кадров много. Папка: frames",
  "misc-maze": f"Сорок лабиринтов подряд, и каждый на время. Сервис: {at('misc-maze')}",
+ "web-reset": f"Доступ к почте директора восстанавливается по ссылке из письма. Сайт: {W}/post/",
+ "web-mass": f"В клубе всё решает уровень, а поднять его нельзя. Сайт: {W}/club/",
+ "crypto-parity": f"Собеседник знает секрет, но отвечает только одним словом. Сервис: {at('crypto-parity')}",
  "misc-jail": f"Калькулятор на Python считает почти всё. Флаг лежит в переменной flag. Сервис: {at('misc-jail')}",
 }
 
