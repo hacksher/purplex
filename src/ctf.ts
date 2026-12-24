@@ -44,9 +44,14 @@ export async function ctfPrompt(): Promise<string> {
     "Программы для CTF на этом компьютере:",
     ...programs.map((p) => `- ${p.kind}: есть ${line(p.have)}; нет ${line(p.miss)}`),
     `- модули Python: есть ${line(modules.have)}; нет ${line(modules.miss)}`,
+    `- словари: ${line(wordlists())}`,
     `Чего не хватает для решения, поставь сам: модули через python3 -m venv ${ctfVenv()} --system-site-packages и ${ctfVenv()}/bin/pip install, программы через sudo -n apt-get install -y. Не вышло, обойдись своим скриптом и скажи владельцу про purplex setup-ctf.`,
   ].join("\n");
 }
+
+const ROCKYOU = "/usr/share/wordlists/rockyou.txt";
+/** Словари паролей и адресов, где их кладут Kali и сами программы. */
+const wordlists = () => [ROCKYOU, `${ROCKYOU}.gz`, "/usr/share/john/password.lst", "/usr/share/seclists", "/usr/share/dirb/wordlists/common.txt", "/usr/share/wfuzz/wordlist/general/common.txt"].filter(existsSync);
 
 /** Ставит недостающее. Ввод и вывод у владельца: sudo может спросить пароль. */
 export async function setupCtf(full: boolean, say: (s: string) => void): Promise<number> {
@@ -58,6 +63,7 @@ export async function setupCtf(full: boolean, say: (s: string) => void): Promise
   const gems = wanted.filter((p) => p.startsWith("gem:")).map((p) => p.slice(4));
   const apt = [...new Set(wanted.filter((p) => !p.startsWith("gem:")))];
   if (spawnSync("python3", ["-c", "import ensurepip,venv"]).status) apt.push("python3-venv");
+  if (!existsSync(ROCKYOU) && !existsSync(`${ROCKYOU}.gz`)) apt.push("wordlists");
   if (gems.length && !has("gem", process.env.PATH ?? "")) apt.push("ruby-dev", "build-essential");
 
   if (apt.length) {
@@ -74,6 +80,8 @@ export async function setupCtf(full: boolean, say: (s: string) => void): Promise
       }
     }
   }
+  // В Kali словарь лежит сжатым, hashcat и john такой не читают.
+  if (!existsSync(ROCKYOU) && existsSync(`${ROCKYOU}.gz`)) say("Распаковываю словарь rockyou"), asRoot("gunzip", "-k", `${ROCKYOU}.gz`);
   for (const g of gems) if (has("gem", process.env.PATH ?? "")) say(`Ставлю ${g}`), asRoot("gem", "install", "--no-document", g);
 
   const venv = ctfVenv();
