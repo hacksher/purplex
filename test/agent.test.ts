@@ -5,8 +5,11 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { Agent, buildTools } from "../src/agent.ts";
 import { DEFAULTS, type Config } from "../src/config.ts";
+import { drives, SECURITY_NUDGES, securityPause } from "../src/security.ts";
 import { Store } from "../src/store.ts";
 import { call, config, eng, FakeUi, mock, say, stream, tmp } from "./helpers.ts";
+
+const finding = (target: string) => ({ title: `служба на ${target}`, target, severity: "high", status: "suspected", evidence: "сканер ответил" });
 
 async function make(t: TestContext, cfg: Config, o: { engagement?: string; store?: Store } = {}) {
   const store = o.store ?? new Store(":memory:");
@@ -130,6 +133,65 @@ test("по умолчанию ограничений нет: команда к �
   assert.equal(api.requests[1].messages.at(-1).content, "сделано");
   assert.deepEqual(ui.asked, []);
   assert.equal(store.findings("default").length, 1);
+});
+
+test("автономная проверка: напоминание пересмотреть план на шагах 15, 35, 55", () => {
+  assert.deepEqual(Array.from({ length: 60 }, (_, i) => i + 1).filter((n) => securityPause(n)), [15, 35, 55]);
+});
+
+test("автономный режим включают цели, а не основание", () => {
+  assert.equal(drives(eng({ targets: [], authorization: "" })), false);
+  // Одно основание без целей режим не включает: это самоподтверждение, а не контроль.
+  assert.equal(drives(eng({ targets: [], authorization: "есть разрешение владельца" })), false);
+  // Достаточно списка целей, даже без основания.
+  assert.equal(drives(eng({ targets: ["10.0.0.5"], authorization: "" })), true);
+});
+
+test("автономная проверка: сама доводит работу до отчёта, после отчёта молчит", async (t) => {
+  const api = await mock(t, [
+    call("add_finding", finding("shop.example")),
+    say("нашёл открытую службу"),
+    call("write_report", { path: "report.md" }),
+    say("отчёт готов"),
+    say("лишний запрос"),
+  ]);
+  const store = new Store(":memory:");
+  store.saveEngagement(eng());
+  const { agent, cwd } = await make(t, config(api.url, { profile: "security", approval: "never" }), { engagement: "lab", store });
+  assert.equal((await agent.run("проверь стенд", live())).reason, "done");
+  // После записи находки и «нашёл…» харнесс сам напомнил продолжить, а не стал ждать человека.
+  assert.match(api.requests[2].messages.at(-1).content, /не доведена до отчёта/);
+  assert.ok(existsSync(join(cwd, "report.md")));
+  // После write_report и ответа текстом работа закончилась, пятый запрос не ушёл.
+  assert.equal(api.requests.length, 4);
+  assert.equal(store.findings("lab").length, 1);
+});
+
+test("автономная проверка: напоминаний не больше предела, вопрос без работы не зацикливается", async (t) => {
+  const store = new Store(":memory:");
+  store.saveEngagement(eng());
+  // Работа была (находка), но отчёта нет: напоминаем продолжить, но не бесконечно.
+  const loop = await mock(t, [call("add_finding", finding("shop.example")), ...Array.from({ length: SECURITY_NUDGES + 2 }, () => say("пока думаю"))]);
+  const a = await make(t, config(loop.url, { profile: "security", approval: "never" }), { engagement: "lab", store });
+  assert.equal((await a.agent.run("проверь", live())).reason, "done");
+  const nudged = loop.requests.filter((q) => /не доведена до отчёта/.test(q.messages.at(-1)?.content ?? "")).length;
+  assert.equal(nudged, SECURITY_NUDGES);
+
+  // Чистый вопрос без единого удачного вызова не должен тянуть за собой напоминания.
+  const store2 = new Store(":memory:");
+  store2.saveEngagement(eng());
+  const qa = await mock(t, [say("это служба SSH, версия такая-то")]);
+  const b = await make(t, config(qa.url, { profile: "security", approval: "never" }), { engagement: "lab", store: store2 });
+  assert.equal((await b.agent.run("что это за баннер", live())).reason, "done");
+  assert.equal(qa.requests.length, 1);
+});
+
+test("без проверки с целями автономный режим не включается", async (t) => {
+  // Профиль security, но проверка default (без целей и основания): ведёт себя как раньше.
+  const api = await mock(t, [call("add_finding", finding("8.8.8.8")), say("готово")]);
+  const { agent } = await make(t, config(api.url, { profile: "security", approval: "never" }));
+  assert.equal((await agent.run("x", live())).reason, "done");
+  assert.equal(api.requests.length, 2);
 });
 
 test("профиль кибербеза: чужой узел отклоняется даже в режиме never", async (t) => {
