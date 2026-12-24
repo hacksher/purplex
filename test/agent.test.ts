@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { Agent, buildTools } from "../src/agent.ts";
 import { DEFAULTS, type Config } from "../src/config.ts";
-import { SECURITY_NUDGES, securityPause } from "../src/security.ts";
+import { drives, SECURITY_NUDGES, securityPause } from "../src/security.ts";
 import { Store } from "../src/store.ts";
 import { call, config, eng, FakeUi, mock, say, stream, tmp } from "./helpers.ts";
 
@@ -137,6 +137,14 @@ test("по умолчанию ограничений нет: команда к �
 
 test("автономная проверка: напоминание пересмотреть план на шагах 15, 35, 55", () => {
   assert.deepEqual(Array.from({ length: 60 }, (_, i) => i + 1).filter((n) => securityPause(n)), [15, 35, 55]);
+});
+
+test("автономный режим включают цели, а не основание", () => {
+  assert.equal(drives(eng({ targets: [], authorization: "" })), false);
+  // Одно основание без целей режим не включает: это самоподтверждение, а не контроль.
+  assert.equal(drives(eng({ targets: [], authorization: "есть разрешение владельца" })), false);
+  // Достаточно списка целей, даже без основания.
+  assert.equal(drives(eng({ targets: ["10.0.0.5"], authorization: "" })), true);
 });
 
 test("автономная проверка: сама доводит работу до отчёта, после отчёта молчит", async (t) => {
