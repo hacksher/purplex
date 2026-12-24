@@ -159,6 +159,8 @@ export class Agent {
     this.images = [];
     // Следующий ответ нужен текстом: модель пересматривает план.
     let plan = false;
+    /** Модель попросили остановиться, поэтому её следующий ответ без вызовов ещё не конец работы. */
+    let asked = false;
     let slips = 0;
     try {
       if (screen) unwatch = await screen.watch(() => esc.abort(), (why) => {
@@ -216,12 +218,12 @@ export class Agent {
         else slips = 0;
         if (plan && r.message.content) this.ui.text(r.message.content);
         const calls = r.message.tool_calls ?? [];
-        if (!calls.length && plan) {
-          plan = false;
+        if (!calls.length && asked) {
+          plan = asked = false;
           this.store.add(this.session.id, "message", { role: "user", content: CTF_GO } satisfies Message);
           continue;
         }
-        plan = false;
+        plan = asked = false;
         if (!calls.length) {
           if (r.finish === "length") this.ui.notice("Ответ обрезан: провайдер упёрся в лимит длины. Напиши «продолжай»");
           else if (!r.message.content) this.ui.notice("Модель прислала пустой ответ. Повтори запрос или смени модель через /model");
@@ -237,7 +239,7 @@ export class Agent {
         this.images = [];
         // Отдельным сообщением: указания внутри вывода команд модель считает данными и пропускает.
         const pause = this.session.profile === "ctf" ? ctfPause(step) : "";
-        plan = !!pause;
+        plan = asked = !!pause;
         if (pause) this.store.add(this.session.id, "message", { role: "user", content: pause } satisfies Message);
       }
     } catch (e) {

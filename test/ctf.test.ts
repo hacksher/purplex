@@ -129,3 +129,14 @@ test("вызов инструмента, присланный текстом: з
   assert.equal(api.requests.length, 3);
   assert.doesNotMatch(JSON.stringify(store.history(session.id)), /DSML/);
 });
+
+test("ctf: сорванный план не обрывает работу", async (t) => {
+  const api = await mock(t, [...Array.from({ length: 15 }, () => call("shell", { command: "true" })), say("<｜DSML｜ calls>"), say("план без вызовов"), call("shell", { command: "true" }), say("flag{x}")]);
+  const c = config(api.url, { profile: "ctf", approval: "never" });
+  const store = new Store(":memory:");
+  const ui = new FakeUi();
+  const agent = new Agent({ config: c, store, session: store.createSession({ cwd, model: c.model, profile: "ctf", engagement: null }), ui, tools: await buildTools(c, "ctf") });
+  assert.equal((await agent.run("реши", new AbortController().signal)).reason, "done");
+  assert.equal(api.requests.length, 19);
+  assert.ok(ui.log.includes("flag{x}"));
+});
