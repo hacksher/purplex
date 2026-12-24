@@ -814,7 +814,7 @@ export class Screen {
         if (["click", "drag", "type", "key", "scroll"].includes(a.action)) await this.settle(before, ctx.signal);
         ctx.signal.throwIfAborted();
         const s = await this.shot(crop);
-        ctx.image?.(s.path, s.note);
+        ctx.image?.(s.path, `Снимок экрана от инструмента screen. ${s.note}`);
         // Модель часто решает, что щелчки не работают, хотя просто промахнулась.
         const miss = a.action === "click" && /не изменился/.test(s.note);
         this.misses = miss ? this.misses + 1 : a.action === "click" ? 0 : this.misses;

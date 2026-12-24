@@ -4,6 +4,10 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { home, resolveKey, secretEnvNames, splitModel, type ApprovalMode, type Config } from "./config.ts";
 import { complete, ProviderError, type Completion, type Message, type ToolCall } from "./llm.ts";
+import { CTF_GO, ctfPath, ctfPause, ctfPrompt } from "./ctf.ts";
+import { IMAGE_TOOL } from "./image.ts";
+import { stopSessions } from "./live.ts";
+import { SESSION_TOOL } from "./session.ts";
 import { loadOpenApi } from "./openapi.ts";
 import { isLimited, type Engagement } from "./scope.ts";
 import { DEFAULT_ENGAGEMENT, engagementPrompt, SECURITY_TOOLS } from "./security.ts";
@@ -40,7 +44,7 @@ export function profileText(name: string): string {
 }
 
 export async function buildTools(config: Config, profile: string): Promise<Tool[]> {
-  const tools = [...CORE_TOOLS, ...(profile === "security" ? SECURITY_TOOLS : []), ...config.tools.map(customTool)];
+  const tools = [...CORE_TOOLS, SESSION_TOOL, IMAGE_TOOL, ...(profile === "security" ? SECURITY_TOOLS : []), ...config.tools.map(customTool)];
   for (const src of config.openapi) tools.push(...(await loadOpenApi(src)));
   const names = new Set<string>();
   for (const t of tools) {
@@ -61,8 +65,12 @@ export class Agent {
   private screen: Screen | null = null;
   /** Модель, к которой вернуться после режима «Экран». */
   private before: string | null = null;
-  private image: { path: string; note: string } | null = null;
+  private images: { path: string; note: string }[] = [];
   private lastPromptTokens = 0;
+  /** Модели, которые отказались принять картинку. */
+  private blind = new Set<string>();
+  /** Что установлено для CTF. Проверяется один раз на запрос. */
+  private kit = "";
 
   constructor(o: { config: Config; store: Store; session: Session; ui: Ui; tools: Tool[] }) {
     this.config = o.config;
@@ -127,6 +135,7 @@ export class Agent {
       profileText(this.session.profile).trim(),
       `Рабочая папка: ${this.session.cwd}\nСистема: ${process.platform} ${release()}\nДата: ${new Date().toISOString().slice(0, 10)}`,
       ...(this.session.profile === "security" ? [engagementPrompt(this.engagement)] : []),
+      ...(this.kit ? [this.kit] : []),
       ...(this.screen ? [this.screen.prompt()] : []),
     ].join("\n\n");
   }
@@ -145,8 +154,14 @@ export class Agent {
     const both = AbortSignal.any([signal, clock.signal, esc.signal]);
     const { screen } = this;
     const tools = screen ? [...this.tools, screen.tool()] : this.tools;
+    this.kit = this.session.profile === "ctf" ? await ctfPrompt().catch(() => "") : "";
     let unwatch = () => {};
-    this.image = null;
+    this.images = [];
+    // Следующий ответ нужен текстом: модель пересматривает план.
+    let plan = false;
+    /** Модель попросили остановиться, поэтому её следующий ответ без вызовов ещё не конец работы. */
+    let asked = false;
+    let slips = 0;
     try {
       if (screen) unwatch = await screen.watch(() => esc.abort(), (why) => {
         this.ui.notice(`Слежение за клавишей Esc оборвалось и не восстановилось (${why}). Работа остановлена, чтобы Purplex не управлял мышью без экстренной остановки. Отправь задачу ещё раз или проверь: purplex doctor`);
@@ -158,9 +173,32 @@ export class Agent {
         if (this.config.compactAtTokens && this.lastPromptTokens > this.config.compactAtTokens) await this.compact(both);
 
         const history = this.store.history(this.session.id).map((h) => h.message);
-        const r = await this.ask(this.session.model, [{ role: "system", content: this.systemPrompt() }, ...history], tools, both, true);
+        const blind = this.blind.has(this.session.model);
+        const sent: Message[] = [{ role: "system", content: this.systemPrompt() }, ...(blind ? history.map(withoutImage) : history)];
+        let r: Completion;
+        try {
+          r = await this.ask(this.session.model, sent, tools, both, !plan, plan);
+        } catch (e) {
+          // Не каждый сервис умеет запрещать вызовы на один ответ.
+          if (plan && badRequest(e)) {
+            plan = false;
+            continue;
+          }
+          // Картинку из файла открыла сама модель. Если она их не принимает, работа продолжается без картинки.
+          if (screen || blind || !badRequest(e) || !history.some((m) => m.image)) throw e;
+          this.blind.add(this.session.model);
+          this.ui.notice(`${this.session.model} не принимает картинки, продолжаю без них. Модель с картинками можно выбрать через /model`);
+          continue;
+        }
         this.lastPromptTokens = r.usage?.promptTokens ?? 0;
-        this.store.add(this.session.id, "message", r.message);
+        // План остаётся, приписанный к нему вызов отрезаем.
+        if (plan && r.message.content && !r.message.tool_calls?.length) {
+          const at = r.message.content.search(GARBLED);
+          if (at > 0 && r.message.content.slice(0, at).trim()) r.message.content = r.message.content.slice(0, at).trim();
+        }
+        // Модель попыталась вызвать инструмент текстом. В истории такой ответ учит её повторять ошибку.
+        const garbled = !r.message.tool_calls?.length && GARBLED.test(r.message.content ?? "");
+        if (!garbled) this.store.add(this.session.id, "message", r.message);
         if (costUsd && r.usage?.costUsd == null) {
           this.repair();
           return { reason: "limit", detail: `лимит денег задан, но ${this.session.model} не присылает стоимость. Укажи prices для провайдера` };
@@ -171,7 +209,21 @@ export class Agent {
           this.ui.refusal(this.session.model, r.refused);
           return { reason: "refused" };
         }
+        if (garbled && (plan || ++slips <= 3)) {
+          if (!plan) this.ui.notice("Модель прислала вызов инструмента текстом, прошу повторить");
+          plan = false;
+          continue;
+        }
+        if (garbled) this.store.add(this.session.id, "message", r.message);
+        else slips = 0;
+        if (plan && r.message.content) this.ui.text(r.message.content);
         const calls = r.message.tool_calls ?? [];
+        if (!calls.length && asked) {
+          plan = asked = false;
+          this.store.add(this.session.id, "message", { role: "user", content: CTF_GO } satisfies Message);
+          continue;
+        }
+        plan = asked = false;
         if (!calls.length) {
           if (r.finish === "length") this.ui.notice("Ответ обрезан: провайдер упёрся в лимит длины. Напиши «продолжай»");
           else if (!r.message.content) this.ui.notice("Модель прислала пустой ответ. Повтори запрос или смени модель через /model");
@@ -183,15 +235,20 @@ export class Agent {
           this.store.add(this.session.id, "message", { role: "tool", tool_call_id: call.id, content } satisfies Message);
         }
         // Картинку принимают только сообщения пользователя, и она должна идти после всех результатов.
-        const img = this.image as { path: string; note: string } | null;
-        if (img) this.store.add(this.session.id, "message", { role: "user", content: `Снимок экрана от инструмента screen. ${img.note}`, image: img.path } satisfies Message);
-        this.image = null;
+        for (const img of this.images) this.store.add(this.session.id, "message", { role: "user", content: img.note, image: img.path } satisfies Message);
+        this.images = [];
+        // Отдельным сообщением: указания внутри вывода команд модель считает данными и пропускает.
+        const pause = this.session.profile === "ctf" ? ctfPause(step) : "";
+        plan = asked = !!pause;
+        if (pause) this.store.add(this.session.id, "message", { role: "user", content: pause } satisfies Message);
       }
     } catch (e) {
       this.repair();
+      // Остановка завершает и то, что работало в фоне.
+      if (both.aborted) stopSessions();
       if (signal.aborted || esc.signal.aborted) return { reason: "aborted" };
       if (clock.signal.aborted) return { reason: "limit", detail: `минут: ${minutes}` };
-      if (screen && e instanceof ProviderError && e.status !== null && e.status >= 400 && e.status < 500 && ![401, 402, 403, 429].includes(e.status)) throw new Error(`${e.message}\nВозможно, модель ${this.session.model} не принимает картинки. Выбери другую через /models`);
+      if (screen && badRequest(e)) throw new Error(`${(e as Error).message}\nВозможно, модель ${this.session.model} не принимает картинки. Выбери другую через /models`);
       throw e;
     } finally {
       unwatch();
@@ -200,12 +257,12 @@ export class Agent {
     }
   }
 
-  private async ask(spec: string, messages: Message[], tools: Tool[], signal: AbortSignal, show: boolean): Promise<Completion> {
+  private async ask(spec: string, messages: Message[], tools: Tool[], signal: AbortSignal, show: boolean, textOnly = false): Promise<Completion> {
     const { provider, model, config } = splitModel(spec, this.config);
     // Ключ берётся перед каждым запросом, поэтому замена короткого ключа не требует перезапуска.
     const key = await resolveKey(provider, config);
     const r = await complete({
-      provider, model, config, key, messages, signal,
+      provider, model, config, key, messages, signal, textOnly,
       tools: tools.map(schema),
       ...(show ? { onText: (s: string) => this.ui.text(s), onReasoning: (s: string) => this.ui.reasoning(s) } : {}),
       onRetry: (why, s) => this.ui.notice(`${why}. Повтор через ${s} с`),
@@ -229,7 +286,11 @@ export class Agent {
       if (!args || typeof args !== "object" || Array.isArray(args)) throw new Error("Аргументы должны быть объектом JSON");
       checkArgs(tool, args);
       preview = tool.preview(args);
-      const ctx: ToolContext = { cwd: this.session.cwd, config: this.config, store: this.store, engagement: this.engagement, signal, image: (path, note) => (this.image = { path, note }) };
+      const ctx: ToolContext = { cwd: this.session.cwd, config: this.config, store: this.store, engagement: this.engagement, signal, ...(this.session.profile === "ctf" && ctfPath() ? { path: ctfPath()! } : {}), image: (path, note) => {
+        // Из нескольких снимков экрана нужен только последний.
+        if (note.startsWith("Снимок экрана")) this.images = this.images.filter((i) => !i.note.startsWith("Снимок экрана"));
+        this.images.push({ path, note });
+      } };
       const need = await this.decide(tool, args, ctx);
       if (need.ask) {
         const a = await this.ui.approve(name, preview, signal);
@@ -238,6 +299,7 @@ export class Agent {
         if (a === "no") throw new Error("Владелец отклонил это действие. Не повторяй его, предложи другой путь или спроси");
         if (a === "always") this.always.add(name);
       }
+      if (name === IMAGE_TOOL.name && this.blind.has(this.session.model)) throw new Error(BLIND);
       this.ui.toolStart(name, preview);
       const out = this.redact(await tool.run(args, ctx));
       this.ui.toolEnd(name, out, true, preview);
@@ -304,6 +366,18 @@ export class Agent {
     this.lastPromptTokens = 0;
     return true;
   }
+}
+
+const badRequest = (e: unknown) => e instanceof ProviderError && e.status !== null && e.status >= 400 && e.status < 500 && ![401, 402, 403, 429].includes(e.status);
+
+const GARBLED = /<\/?\s*[｜|]+\s*(DSML|tool▁calls)|<tool_call>\s*\{/;
+
+const BLIND = "Эта модель не принимает картинки. Разбирай их программами: zbarimg, tesseract, exiftool, zsteg или скрипт с PIL, который печатает точки текстом";
+
+function withoutImage(m: Message): Message {
+  if (!m.image) return m;
+  const { image: _, ...rest } = m;
+  return { ...rest, content: `${m.content}\n[${BLIND}]` };
 }
 
 function checkArgs(tool: Tool, args: Record<string, unknown>) {

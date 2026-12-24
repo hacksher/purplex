@@ -1,8 +1,9 @@
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import { mkdir, readFile, readdir, realpath, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { Config, CustomTool, Risk } from "./config.ts";
 import { secretEnvNames } from "./config.ts";
+import { adopt } from "./live.ts";
 import type { ToolSchema } from "./llm.ts";
 import { checkCommand, checkHost, type Engagement, type Verdict } from "./scope.ts";
 import type { Store } from "./store.ts";
@@ -13,6 +14,8 @@ export interface ToolContext {
   store: Store;
   engagement: Engagement;
   signal: AbortSignal;
+  /** Дополнительная папка с программами для PATH. */
+  path?: string;
   /** Передать модели картинку вместе с результатом. */
   image?: (path: string, note: string) => void;
 }
@@ -73,9 +76,10 @@ export interface ProcessResult {
   code: number | null;
   output: string;
   timedOut: boolean;
+  handed?: boolean;
 }
 
-export function runProcess(cmd: string, args: string[], o: { cwd: string; env: NodeJS.ProcessEnv; signal: AbortSignal; input?: string; seconds?: number | null }): Promise<ProcessResult> {
+export function runProcess(cmd: string, args: string[], o: { cwd: string; env: NodeJS.ProcessEnv; signal: AbortSignal; input?: string; seconds?: number | null; /** Не ждать дольше, а передать работающую команду дальше. */ handoff?: { seconds: number; take: (child: ChildProcess, output: string) => void } }): Promise<ProcessResult> {
   return new Promise((done, fail) => {
     if (o.signal.aborted) return fail(o.signal.reason);
     const win = process.platform === "win32";
@@ -105,8 +109,17 @@ export function runProcess(cmd: string, args: string[], o: { cwd: string; env: N
     };
     const timer = o.seconds ? setTimeout(() => ((timedOut = true), kill()), o.seconds * 1000) : undefined;
     o.signal.addEventListener("abort", kill, { once: true });
+    const late = o.handoff ? setTimeout(() => {
+      finish();
+      child.removeAllListeners();
+      child.stdout!.removeAllListeners("data");
+      child.stderr!.removeAllListeners("data");
+      o.handoff!.take(child, head + tail);
+      done({ code: null, output: "", timedOut: false, handed: true });
+    }, o.handoff.seconds * 1000) : undefined;
     const finish = () => {
       clearTimeout(timer);
+      clearTimeout(late);
       o.signal.removeEventListener("abort", kill);
     };
     child.on("error", (e) => (finish(), fail(e)));
@@ -130,8 +143,9 @@ export function runProcess(cmd: string, args: string[], o: { cwd: string; env: N
 }
 
 /** Команды не видят ключи API: иначе вывод env попал бы к провайдеру модели. */
-export function toolEnv(config: Config): NodeJS.ProcessEnv {
+export function toolEnv(config: Config, path?: string): NodeJS.ProcessEnv {
   const env = { ...process.env };
+  if (path) env.PATH = `${path}:${env.PATH ?? ""}`;
   for (const n of secretEnvNames(config)) delete env[n];
   return env;
 }
@@ -157,10 +171,13 @@ export function globToRegExp(glob: string): RegExp {
   return new RegExp(`^${glob.includes("/") ? "" : "(?:.*/)?"}${re}$`);
 }
 
+/** Через сколько секунд команда без своего лимита уходит в фон. */
+const BACKGROUND = Number(process.env.PURPLEX_BACKGROUND_SECONDS) || 120;
+
 export const CORE_TOOLS: Tool[] = [
   {
     name: "shell",
-    description: "Выполняет команду в рабочей папке и возвращает вывод. Для долгих задач задай timeout_seconds. Ввод с клавиатуры команда получить не может.",
+    description: "Выполняет команду в рабочей папке и возвращает вывод. Без timeout_seconds команда дольше двух минут не прерывается, а уходит в фон как сессия: её вывод читай через session. Ввода с клавиатуры у команды нет, для интерактивных программ возьми session.",
     parameters: object({ command: str("Команда целиком"), timeout_seconds: { type: "number", description: "Остановить через столько секунд" } }, ["command"]),
     risk: (a, c) => (isAllowed(a.command, c.config.allow) ? "safe" : "risky"),
     scope: (a, e) => checkCommand(a.command, e),
@@ -168,7 +185,12 @@ export const CORE_TOOLS: Tool[] = [
     run: async (a, c) => {
       const limits = [a.timeout_seconds, c.config.limits.commandSeconds].filter((x): x is number => typeof x === "number" && x > 0);
       const [cmd, args] = process.platform === "win32" ? ["powershell", ["-NoProfile", "-Command", a.command]] : ["bash", ["-c", a.command]];
-      return describe(await runProcess(cmd as string, args as string[], { cwd: c.cwd, env: toolEnv(c.config), signal: c.signal, seconds: limits.length ? Math.min(...limits) : null }));
+      let moved = "";
+      const r = await runProcess(cmd as string, args as string[], {
+        cwd: c.cwd, env: toolEnv(c.config, c.path), signal: c.signal, seconds: limits.length ? Math.min(...limits) : null,
+        ...(limits.length || process.platform === "win32" ? {} : { handoff: { seconds: BACKGROUND, take: (child: ChildProcess, output: string) => void (moved = adopt(a.command, child, output).take(clip)) } }),
+      });
+      return r.handed ? `${moved}\nКоманда работает дольше ${BACKGROUND} с и продолжает в фоне. Дальше: session read, session stop` : describe(r);
     },
   },
   {
